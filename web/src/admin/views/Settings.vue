@@ -41,9 +41,20 @@ const loadError = ref('')
 const busy = ref(false)
 
 // Parser proxy pool (stored in settings table as parser_proxies).
+interface ProxyTestItem {
+  proxy: string
+  masked: string
+  ok: boolean
+  status_code?: number
+  latency_ms: number
+  error?: string
+}
+
 const savedProxies = ref<string[]>([])
 const proxyText = ref('')
 const proxyBusy = ref(false)
+const proxyTesting = ref(false)
+const proxyTestResults = ref<ProxyTestItem[] | null>(null)
 
 const proxyLines = computed(() =>
   proxyText.value
@@ -127,6 +138,48 @@ async function saveProxies() {
   }
 }
 
+const proxyOkCount = computed(() => proxyTestResults.value?.filter((r) => r.ok).length ?? 0)
+const proxyFailItems = computed(() => proxyTestResults.value?.filter((r) => !r.ok && r.proxy) ?? [])
+
+async function testProxies() {
+  if (proxyError.value || proxyTesting.value) return
+  if (proxyLines.value.length > 100) {
+    toast('单次最多测试 100 条代理', true)
+    return
+  }
+  proxyTesting.value = true
+  try {
+    const r = await adminApi.post<{ target: string; results: ProxyTestItem[] }>(
+      '/parser-proxies/test',
+      { proxies: proxyLines.value },
+      60000,
+    )
+    proxyTestResults.value = r.results ?? []
+    const ok = proxyTestResults.value.filter((x) => x.ok).length
+    const total = proxyTestResults.value.length
+    if (total === 1 && !proxyTestResults.value[0].proxy) {
+      toast(ok ? `服务器直连可用（${proxyTestResults.value[0].latency_ms} ms）` : `服务器直连失败：${proxyTestResults.value[0].error}`, !ok)
+    } else {
+      toast(`测试完成：${ok} / ${total} 条可用`, ok === 0)
+    }
+  } catch (e) {
+    toast(errMsg(e), true)
+  } finally {
+    proxyTesting.value = false
+  }
+}
+
+function dropFailedProxies() {
+  const removed = proxyFailItems.value.length
+  if (!removed) return
+  const norm = (s: string) => s.trim().replace(/\/+$/, '').toLowerCase()
+  const badSet = new Set(proxyFailItems.value.map((x) => norm(x.proxy)))
+  const kept = proxyLines.value.filter((line) => !badSet.has(norm(line)))
+  proxyText.value = kept.join('\n')
+  proxyTestResults.value = proxyTestResults.value?.filter((x) => x.ok) ?? null
+  toast(`已剔除 ${removed} 条失效代理，记得点击「保存代理」`)
+}
+
 function invalid(it: Item): string {
   const v = form.value[it.key]
   if (v === '' || !Number.isInteger(v)) return '请输入整数'
@@ -190,8 +243,11 @@ async function save() {
             <h2>链接解析代理</h2>
             <span class="badge" :class="proxyMode.tone"><span class="dot" />{{ proxyMode.label }}</span>
           </div>
-          <div class="row">
-            <button v-if="proxyText.trim()" class="btn sm" :disabled="proxyBusy" @click="proxyText = ''">清空直连</button>
+          <div class="row wrap">
+            <button class="btn sm" :disabled="proxyTesting || proxyBusy || !!proxyError" @click="testProxies">
+              {{ proxyTesting ? '测试中…' : (proxyLines.length ? '测试连通' : '测试直连') }}
+            </button>
+            <button v-if="proxyText.trim()" class="btn sm" :disabled="proxyBusy || proxyTesting" @click="proxyText = ''; proxyTestResults = null">清空直连</button>
             <button class="btn sm" :disabled="!proxyDirty || proxyBusy" @click="proxyText = savedProxies.join('\n')">撤销</button>
             <button class="btn primary sm" :disabled="proxyBusy || !!proxyError || !proxyDirty" @click="saveProxies">
               {{ proxyBusy ? '保存中…' : '保存代理' }}
@@ -212,6 +268,34 @@ async function save() {
           <span v-else class="hint">
             支持 http://、https://、socks5://、socks5h://（可带账号密码）。填 1 条为单代理，填多条自动作为代理池按任务轮询；单条任务的短链解析与后台验证收尾全程复用同一代理，保存后立即生效。
           </span>
+        </div>
+
+        <div v-if="proxyTestResults" class="proxy-test">
+          <div class="between wrap proxy-test-head">
+            <small>
+              探测目标 <span class="mono">accounts.google.com</span>：
+              <strong class="ink">{{ proxyOkCount }} / {{ proxyTestResults.length }}</strong> 可用
+            </small>
+            <div class="row">
+              <button v-if="proxyFailItems.length" class="link danger" @click="dropFailedProxies">剔除失效（{{ proxyFailItems.length }}）</button>
+              <button class="link" @click="proxyTestResults = null">收起</button>
+            </div>
+          </div>
+          <div class="scroll">
+            <table class="proxy-tbl">
+              <thead>
+                <tr><th>代理</th><th>状态</th><th>延迟</th><th>说明</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, idx) in proxyTestResults" :key="idx">
+                  <td class="mono">{{ r.masked || '服务器直连' }}</td>
+                  <td><span class="badge" :class="r.ok ? 'ok' : 'bad'"><span class="dot" />{{ r.ok ? '可用' : '失败' }}</span></td>
+                  <td class="mono">{{ r.latency_ms ? `${r.latency_ms} ms` : '—' }}</td>
+                  <td :class="r.ok ? 'muted' : 'err-cell'">{{ r.ok ? `HTTP ${r.status_code}` : r.error }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </template>
@@ -234,6 +318,10 @@ async function save() {
 .proxy-panel { margin-top: 12px; padding: 16px 18px 18px; }
 .proxy-input { font-size: 12px; line-height: 1.6; }
 .proxy-input[aria-invalid="true"] { border-color: var(--bad); }
+.proxy-test { margin-top: 14px; border: 1px solid var(--line); border-radius: var(--rs); overflow: hidden; }
+.proxy-test-head { padding: 8px 12px; background: var(--pri4); border-bottom: 1px solid var(--line); }
+.proxy-tbl th, .proxy-tbl td { height: 36px; padding: 0 12px; font-size: 12px; }
+.err-cell { color: var(--bad); white-space: normal; }
 @media (max-width: 960px) { .set-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .set-grid { grid-template-columns: 1fr; } }
 </style>

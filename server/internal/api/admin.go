@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -490,6 +493,56 @@ func maskProxyList(list []string) []string {
 		out[i] = parser.MaskProxyURL(raw)
 	}
 	return out
+}
+
+func (h *AdminHandler) TestParserProxies(c *gin.Context) {
+	var req struct {
+		Proxies []string `json:"proxies"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, Err("参数错误"))
+		return
+	}
+
+	targets := make([]string, 0, len(req.Proxies))
+	seen := make(map[string]bool, len(req.Proxies))
+	for _, raw := range req.Proxies {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		targets = append(targets, s)
+	}
+	if len(targets) > 100 {
+		c.JSON(http.StatusOK, R(400, "单次最多测试 100 条代理", nil))
+		return
+	}
+	// Empty list tests direct connectivity from the server.
+	if len(targets) == 0 {
+		targets = []string{""}
+	}
+
+	results := make([]parser.ProxyTestResult, len(targets))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, raw := range targets {
+		wg.Add(1)
+		go func(idx int, proxyRaw string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			tctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+			defer cancel()
+			results[idx] = parser.TestProxy(tctx, proxyRaw)
+		}(i, raw)
+	}
+	wg.Wait()
+
+	c.JSON(http.StatusOK, OK(gin.H{
+		"target":  "https://accounts.google.com/robots.txt",
+		"results": results,
+	}))
 }
 
 // ── Logs ──

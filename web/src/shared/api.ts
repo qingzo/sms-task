@@ -52,8 +52,8 @@ function createClient(baseURL: string, tokenKey: string, loginHash: string, logi
     async get<T>(url: string, params?: Record<string, unknown>): Promise<T> {
       return (await http.get<Envelope<T>>(url, { params })).data.data
     },
-    async post<T>(url: string, body?: unknown): Promise<T> {
-      return (await http.post<Envelope<T>>(url, body ?? {})).data.data
+    async post<T>(url: string, body?: unknown, timeout?: number): Promise<T> {
+      return (await http.post<Envelope<T>>(url, body ?? {}, timeout ? { timeout } : undefined)).data.data
     },
     async put<T>(url: string, body?: unknown): Promise<T> {
       return (await http.put<Envelope<T>>(url, body ?? {})).data.data

@@ -716,3 +716,77 @@ func handleTestSOCKS5(t *testing.T, c net.Conn, realTargetAddr string, dials *at
 	go func() { _, _ = io.Copy(c, upstream); done <- struct{}{} }()
 	<-done
 }
+
+func TestProxyConnectivityProbe(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("User-agent: *\n"))
+	}))
+	defer target.Close()
+
+	// 1) Direct probe OK.
+	res := testProxyTarget(context.Background(), "", target.URL+"/robots.txt")
+	if !res.OK || res.StatusCode != http.StatusOK {
+		t.Fatalf("direct probe failed: %+v", res)
+	}
+
+	// 2) HTTP proxy auth failure -> 407.
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:p"))
+	httpProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != wantAuth {
+			http.Error(w, "auth required", http.StatusProxyAuthRequired)
+			return
+		}
+		outReq, _ := http.NewRequestWithContext(r.Context(), r.Method, r.RequestURI, nil)
+		resp, err := http.DefaultTransport.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer httpProxy.Close()
+
+	badURL := strings.Replace(httpProxy.URL, "http://", "http://u:wrong@", 1)
+	res = testProxyTarget(context.Background(), badURL, target.URL+"/robots.txt")
+	if res.OK || !strings.Contains(res.Error, "鉴权失败") {
+		t.Fatalf("expected auth failure, got: %+v", res)
+	}
+
+	// 3) HTTP proxy valid auth -> OK.
+	goodURL := strings.Replace(httpProxy.URL, "http://", "http://u:p@", 1)
+	res = testProxyTarget(context.Background(), goodURL, target.URL+"/robots.txt")
+	if !res.OK || res.StatusCode != http.StatusOK {
+		t.Fatalf("expected HTTP proxy OK, got: %+v", res)
+	}
+
+	// 4) Invalid proxy format -> clean error.
+	res = testProxyTarget(context.Background(), "ftp://1.2.3.4:21", target.URL+"/robots.txt")
+	if res.OK || res.Error == "" {
+		t.Fatalf("expected format error, got: %+v", res)
+	}
+
+	// 5) SOCKS5 proxy -> OK.
+	var dials atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen socks5: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleTestSOCKS5(t, conn, target.Listener.Addr().String(), &dials)
+		}
+	}()
+	socksURL := fmt.Sprintf("socks5://bob:pass123@%s", ln.Addr().String())
+	res = testProxyTarget(context.Background(), socksURL, "http://mock.google.test:8080/robots.txt")
+	if !res.OK || res.StatusCode != http.StatusOK || dials.Load() == 0 {
+		t.Fatalf("expected SOCKS5 probe OK, got: %+v (dials=%d)", res, dials.Load())
+	}
+}
