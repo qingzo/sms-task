@@ -52,7 +52,7 @@ func MaskProxyURL(raw string) string {
 }
 
 // NewTransport builds an *http.Transport configured for the given proxy URL.
-// An empty proxyURL uses http.ProxyFromEnvironment (direct when no env proxy is set).
+// An empty proxyURL uses a direct connection (does not inherit host proxy env vars).
 func NewTransport(proxyURL string) (*http.Transport, error) {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	var tr *http.Transport
@@ -66,7 +66,7 @@ func NewTransport(proxyURL string) (*http.Transport, error) {
 
 	raw := strings.TrimSpace(proxyURL)
 	if raw == "" {
-		tr.Proxy = http.ProxyFromEnvironment
+		tr.Proxy = nil
 		return tr, nil
 	}
 

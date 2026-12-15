@@ -2,9 +2,13 @@ package parser
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -446,4 +450,269 @@ func TestProxyValidationMaskAndPicker(t *testing.T) {
 	if p.Pick(pool) != "http://a:1" || p.Pick(pool) != "socks5://b:2" || p.Pick(pool) != "http://a:1" {
 		t.Errorf("round-robin picker order mismatch")
 	}
+}
+
+// newMockGoogleChainServer creates a mock server for the full 9-step flow and counts every request it receives.
+func newMockGoogleChainServer(t *testing.T, targetHits *atomic.Int32) *httptest.Server {
+	t.Helper()
+	const (
+		dsh    = "S1612004572:1797270922396996"
+		token  = "tok-proxy-test"
+		at     = "at-proxy-test"
+		fsid   = "-7718241086124368471"
+		bl     = "boq_test"
+		uuid   = "uuid-proxy-test"
+		cookie = "1:gaps-proxy"
+	)
+	var ydtwfCount atomic.Int32
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		switch r.URL.Path {
+		case "/verify/PROXY1":
+			http.Redirect(w, r, "/shorturl?ns=1&sc=PROXY1", http.StatusFound)
+		case "/shorturl":
+			fmt.Fprintf(w, `<div data-p="%%.@.&quot;https://accounts.link.google/signin/devicephoneverification/begin?flow\u003dbrowser\u0026dsh\u003d%s\u0026plt\u003dPLT1\u0026hl\u003den&quot;,true]"></div>`, dsh)
+		case "/devicephoneverification/begin":
+			http.SetCookie(w, &http.Cookie{Name: "__Host-GAPS", Value: cookie, Path: "/"})
+			http.Redirect(w, r, "/devicephoneverification/initiate?"+r.URL.RawQuery, http.StatusFound)
+		case "/devicephoneverification/initiate":
+			if c, err := r.Cookie("__Host-GAPS"); err != nil || c.Value != cookie {
+				t.Errorf("initiate missing cookie")
+			}
+			fmt.Fprintf(w, `<html><script>window.WIZ_global_data = {"SNlM0e":%q,"FdrFJe":%s,"cfb2h":%q,"Qzxixc":%q};AF_initDataCallback({key: 'ds:0', hash: '1', data:[%q], sideChannel: {}});</script></html>`,
+				at, fsid, bl, dsh, token)
+		case defaultDPVPath + "/browserinfo":
+			if c, err := r.Cookie("__Host-GAPS"); err != nil || c.Value != cookie {
+				t.Errorf("browserinfo missing cookie")
+			}
+			w.WriteHeader(http.StatusOK)
+		case defaultDPVPath + "/data/batchexecute":
+			if c, err := r.Cookie("__Host-GAPS"); err != nil || c.Value != cookie {
+				t.Errorf("rpc %s missing cookie", r.URL.Query().Get("rpcids"))
+			}
+			switch r.URL.Query().Get("rpcids") {
+			case "MypxBd":
+				_, _ = w.Write([]byte(wrbResponse("MypxBd", []any{"consent"})))
+			case "yIUmVe":
+				_, _ = w.Write([]byte(wrbResponse("yIUmVe", []any{false, uuid, 1, "", 15, "US", []any{}})))
+			case "MTflnb":
+				_, _ = w.Write([]byte(wrbResponse("MTflnb", []any{"96831", "Send this message without editing. (PROXY123456)"})))
+			case "JjY9N":
+				_, _ = w.Write([]byte(wrbResponse("JjY9N", []any{[]int{10}, uuid, "chk-proxy", "", 1})))
+			case "YDtwf":
+				if ydtwfCount.Add(1) == 1 {
+					_, _ = w.Write([]byte(wrbResponse("YDtwf", []any{1})))
+				} else {
+					_, _ = w.Write([]byte(wrbResponse("YDtwf", []any{2})))
+				}
+			case "wcuxue":
+				_, _ = w.Write([]byte(wrbResponse("wcuxue", []any{[]any{}, nil, 1})))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func TestParseFullChainViaHTTPProxy(t *testing.T) {
+	var targetHits, proxyHits atomic.Int32
+	target := newMockGoogleChainServer(t, &targetHits)
+	defer target.Close()
+
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:secret"))
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Proxy-Authorization"); got != wantAuth {
+			t.Errorf("HTTP proxy wrong auth: got %q, want %q", got, wantAuth)
+			http.Error(w, "proxy auth required", http.StatusProxyAuthRequired)
+			return
+		}
+		proxyHits.Add(1)
+
+		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, r.RequestURI, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		outReq.Header = r.Header.Clone()
+		outReq.Header.Del("Proxy-Authorization")
+
+		resp, err := http.DefaultTransport.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxySrv.Close()
+
+	proxyURL := strings.Replace(proxySrv.URL, "http://", "http://alice:secret@", 1)
+	client := &Client{AccountsOrigin: target.URL, ProxyURL: proxyURL}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := client.Parse(ctx, target.URL+"/verify/PROXY1")
+	if err != nil {
+		t.Fatalf("Parse via HTTP proxy failed: %v", err)
+	}
+	if res.Phone != "96831" || !strings.Contains(res.Content, "PROXY123456") {
+		t.Fatalf("unexpected parse result: %+v", res)
+	}
+	st, _, err := res.Session.WaitAndComplete(ctx, nil)
+	if err != nil || st != VerifyOK {
+		t.Fatalf("WaitAndComplete via HTTP proxy failed: status=%q err=%v", st, err)
+	}
+
+	// Every single request across all 9 steps (2 shorturl + 2 begin/initiate + 5 RPC/browserinfo + 2 YDtwf + 1 wcuxue = 12) must traverse the proxy.
+	if targetHits.Load() < 12 {
+		t.Fatalf("expected >= 12 target hits, got %d", targetHits.Load())
+	}
+	if proxyHits.Load() != targetHits.Load() {
+		t.Fatalf("proxy leak detected: proxyHits=%d, targetHits=%d", proxyHits.Load(), targetHits.Load())
+	}
+}
+
+func TestParseFullChainViaSOCKS5Proxy(t *testing.T) {
+	var targetHits, socksDials atomic.Int32
+	target := newMockGoogleChainServer(t, &targetHits)
+	defer target.Close()
+
+	// Real minimal RFC 1928 + RFC 1929 SOCKS5 proxy server with username/password auth.
+	// Intercepts virtual host "mock.google.test" and tunnels it to target.Listener.Addr(),
+	// so any request that bypassed SOCKS5 would fail DNS resolution!
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen socks5: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleTestSOCKS5(t, conn, target.Listener.Addr().String(), &socksDials)
+		}
+	}()
+
+	virtualOrigin := "http://mock.google.test:8080"
+	proxyURL := fmt.Sprintf("socks5://bob:pass123@%s", ln.Addr().String())
+	client := &Client{AccountsOrigin: virtualOrigin, ProxyURL: proxyURL}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := client.Parse(ctx, virtualOrigin+"/verify/PROXY1")
+	if err != nil {
+		t.Fatalf("Parse via SOCKS5 proxy failed: %v", err)
+	}
+	if res.Phone != "96831" || !strings.Contains(res.Content, "PROXY123456") {
+		t.Fatalf("unexpected parse result: %+v", res)
+	}
+	st, _, err := res.Session.WaitAndComplete(ctx, nil)
+	if err != nil || st != VerifyOK {
+		t.Fatalf("WaitAndComplete via SOCKS5 proxy failed: status=%q err=%v", st, err)
+	}
+	if socksDials.Load() == 0 {
+		t.Fatalf("expected SOCKS5 proxy to dial connections, got 0")
+	}
+	if targetHits.Load() < 12 {
+		t.Fatalf("expected >= 12 target hits via SOCKS5, got %d", targetHits.Load())
+	}
+}
+
+func handleTestSOCKS5(t *testing.T, c net.Conn, realTargetAddr string, dials *atomic.Int32) {
+	defer c.Close()
+	buf := make([]byte, 260)
+
+	// 1. Greeting: VER(5), NMETHODS, METHODS...
+	if _, err := io.ReadFull(c, buf[:2]); err != nil || buf[0] != 5 {
+		return
+	}
+	nMethods := int(buf[1])
+	if _, err := io.ReadFull(c, buf[:nMethods]); err != nil {
+		return
+	}
+	// Require username/password auth (method 0x02).
+	_, _ = c.Write([]byte{5, 2})
+
+	// 2. RFC 1929 auth: VER(1), ULEN, UNAME, PLEN, PASSWD
+	if _, err := io.ReadFull(c, buf[:2]); err != nil || buf[0] != 1 {
+		return
+	}
+	uLen := int(buf[1])
+	if _, err := io.ReadFull(c, buf[:uLen]); err != nil {
+		return
+	}
+	user := string(buf[:uLen])
+	if _, err := io.ReadFull(c, buf[:1]); err != nil {
+		return
+	}
+	pLen := int(buf[0])
+	if _, err := io.ReadFull(c, buf[:pLen]); err != nil {
+		return
+	}
+	pass := string(buf[:pLen])
+	if user != "bob" || pass != "pass123" {
+		_, _ = c.Write([]byte{1, 1})
+		t.Errorf("SOCKS5 bad creds: %q:%q", user, pass)
+		return
+	}
+	_, _ = c.Write([]byte{1, 0})
+
+	// 3. Request: VER(5), CMD(1=CONNECT), RSV(0), ATYP, DST.ADDR, DST.PORT
+	if _, err := io.ReadFull(c, buf[:4]); err != nil || buf[0] != 5 || buf[1] != 1 {
+		return
+	}
+	var dstHost string
+	switch buf[3] {
+	case 1: // IPv4
+		if _, err := io.ReadFull(c, buf[:4]); err != nil {
+			return
+		}
+		dstHost = net.IP(buf[:4]).String()
+	case 3: // Domain (verifies remote DNS resolution!)
+		if _, err := io.ReadFull(c, buf[:1]); err != nil {
+			return
+		}
+		dLen := int(buf[0])
+		if _, err := io.ReadFull(c, buf[:dLen]); err != nil {
+			return
+		}
+		dstHost = string(buf[:dLen])
+	default:
+		return
+	}
+	if _, err := io.ReadFull(c, buf[:2]); err != nil {
+		return
+	}
+	dstPort := binary.BigEndian.Uint16(buf[:2])
+	if dstHost != "mock.google.test" || dstPort != 8080 {
+		t.Errorf("SOCKS5 unexpected target %s:%d", dstHost, dstPort)
+		return
+	}
+
+	upstream, err := net.DialTimeout("tcp", realTargetAddr, 3*time.Second)
+	if err != nil {
+		_, _ = c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer upstream.Close()
+	dials.Add(1)
+
+	_, _ = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0})
+
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(upstream, c); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(c, upstream); done <- struct{}{} }()
+	<-done
 }
