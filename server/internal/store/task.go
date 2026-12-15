@@ -80,21 +80,29 @@ func (s *Store) RetryTask(ctx context.Context, tx pgx.Tx, taskID int64, expireAt
 	return tag.RowsAffected() > 0, nil
 }
 
-// RequeueTask puts a failed or expired task back in the queue with a fresh retry budget.
-// Returns the previous status and the card so the caller can freeze a credit again.
-func (s *Store) RequeueTask(ctx context.Context, tx pgx.Tx, taskID int64, expireAt time.Time) (bool, string, int64, error) {
+// RequeueTask puts a failed or expired task back in the queue (or pending if link
+// parsing never succeeded) with a fresh retry budget. Returns the previous status,
+// the new status, and the card so the caller can freeze a credit again.
+func (s *Store) RequeueTask(ctx context.Context, tx pgx.Tx, taskID int64, expireAt time.Time) (bool, string, string, int64, error) {
 	var prev string
 	var cardID int64
 	if err := tx.QueryRow(ctx, `SELECT status, card_id FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&prev, &cardID); err != nil {
-		return false, "", 0, err
+		return false, "", "", 0, err
 	}
 	if prev != model.TaskFailed && prev != model.TaskExpired {
-		return false, prev, cardID, nil
+		return false, prev, "", cardID, nil
 	}
-	_, err := tx.Exec(ctx,
-		`UPDATE tasks SET status='queued', attempt=0, sim_id=NULL, device_id=NULL, lease_until=NULL,
-		  finished_at=NULL, expire_at=$1, updated_at=NOW() WHERE id=$2`, expireAt, taskID)
-	return err == nil, prev, cardID, err
+	var next string
+	err := tx.QueryRow(ctx,
+		`UPDATE tasks
+		 SET status = CASE WHEN COALESCE(target_phone,'') = '' THEN 'pending' ELSE 'queued' END,
+		     attempt = 0, sim_id = NULL, device_id = NULL, lease_until = NULL,
+		     finished_at = NULL, fail_reason = NULL,
+		     expire_at = CASE WHEN COALESCE(target_phone,'') = '' THEN NULL ELSE $1 END,
+		     updated_at = NOW()
+		 WHERE id = $2
+		 RETURNING status`, expireAt, taskID).Scan(&next)
+	return err == nil, prev, next, cardID, err
 }
 
 // CancelTask cancels a task that has not reached a device's sending step yet.
@@ -193,6 +201,57 @@ func (s *Store) ListClientTasks(ctx context.Context, cardID int64, page model.Pa
 		items = append(items, *t)
 	}
 	return &model.PageResult[model.Task]{Items: items, Total: total, Page: page.Page, Size: page.Size}, nil
+}
+
+// GetPendingTasks returns tasks waiting to be parsed, oldest first.
+func (s *Store) GetPendingTasks(ctx context.Context, limit int) ([]model.Task, error) {
+	rows, err := s.Pool.Query(ctx,
+		`SELECT `+taskCols+` FROM tasks WHERE status='pending' ORDER BY created_at ASC, id ASC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Task
+	for rows.Next() {
+		t, err := s.scanTaskRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
+
+// SetParsed stores the parse result and queues the task. False if the task left pending meanwhile (e.g. cancelled).
+func (s *Store) SetParsed(ctx context.Context, tx pgx.Tx, taskID int64, phone, content string, expireAt time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx,
+		`UPDATE tasks SET target_phone=$1, content=$2, status='queued', expire_at=$3, updated_at=NOW()
+		 WHERE id=$4 AND status='pending'`,
+		phone, content, expireAt, taskID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// StalePending returns pending tasks that have been waiting longer than the parse deadline.
+// Uses updated_at so retried tasks get a fresh parse window.
+func (s *Store) StalePending(ctx context.Context, olderThan time.Time) ([]model.Task, error) {
+	rows, err := s.Pool.Query(ctx,
+		`SELECT `+taskCols+` FROM tasks WHERE status='pending' AND updated_at < $1 ORDER BY updated_at ASC, id ASC`, olderThan)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Task
+	for rows.Next() {
+		t, err := s.scanTaskRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) GetQueuedTasks(ctx context.Context, limit int) ([]model.Task, error) {

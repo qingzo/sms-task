@@ -44,8 +44,8 @@ async function exportCSV() {
       page: p, size, status: status.value || undefined, search: search.value.trim() || undefined,
     }))
     downloadCSV(`任务-${stamp()}.csv`,
-      ['任务号', '链接', '目标号码', '状态', '卡密', '设备', 'SIM 号码', '重试次数', '失败原因', '提交时间', '完成时间'],
-      rows.map((t) => [t.task_no, t.source_url, t.target_phone, taskStatus[t.status].label, t.card_code, t.device_name,
+      ['任务号', '链接', '目标号码', '短信内容', '状态', '卡密', '设备', 'SIM 号码', '重试次数', '失败原因', '提交时间', '完成时间'],
+      rows.map((t) => [t.task_no, t.source_url, t.target_phone, t.content, taskStatus[t.status].label, t.card_code, t.device_name,
         t.sim_phone, t.attempt, t.fail_reason, fullTime(t.created_at), t.finished_at ? fullTime(t.finished_at) : '']))
     toast(`已导出 ${rows.length} 条任务`)
   } catch (e) {

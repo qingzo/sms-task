@@ -2,23 +2,44 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"math"
+	"sync"
 	"time"
 
 	"qr-task2/internal/model"
+	"qr-task2/internal/parser"
 	"qr-task2/internal/service"
 	"qr-task2/internal/store"
+)
+
+const (
+	parseConcurrency    = 8
+	parseTimeout        = 25 * time.Second
+	parseRetryCooldown  = 5 * time.Second
+	pendingTimeout      = 10 * time.Minute
+	verifyTimeout       = 10 * time.Minute
 )
 
 type Scheduler struct {
 	Store      *store.Store
 	Dispatcher *service.Dispatcher
 	Cfg        *service.AppConfig
+
+	parsing     sync.Map // taskID -> struct{}
+	retryAfter  sync.Map // taskID -> time.Time (cooldown after transient parse error)
+	parseSem    chan struct{}
+	proxyPicker parser.ProxyPicker
 }
 
 // Start launches all background loops. Call with a cancellable context.
 func (s *Scheduler) Start(ctx context.Context) {
+	if s.parseSem == nil {
+		s.parseSem = make(chan struct{}, parseConcurrency)
+	}
 	s.dailyReset(ctx) // catch up if the server was down at midnight
+	go s.loop(ctx, time.Second, s.parsePending)
 	go s.loop(ctx, 2*time.Second, s.Dispatcher.RunOnce)
 	go s.loop(ctx, 5*time.Second, s.housekeeping)
 	go s.loop(ctx, 15*time.Second, s.checkHeartbeats)
@@ -40,6 +61,7 @@ func (s *Scheduler) loop(ctx context.Context, every time.Duration, fn func(conte
 }
 
 func (s *Scheduler) housekeeping(ctx context.Context) {
+	s.failStalePending(ctx)
 	s.expireTasks(ctx)
 	s.expireLeases(ctx)
 	s.failStaleSending(ctx)
@@ -168,5 +190,219 @@ func (s *Scheduler) failStaleSending(ctx context.Context) {
 	}
 	if len(stale) > 0 {
 		slog.Warn("sending timed out, failed", "count", len(stale))
+	}
+}
+
+// parsePending fetches pending tasks and parses them concurrently (up to parseConcurrency).
+func (s *Scheduler) parsePending(ctx context.Context) {
+	tasks, err := s.Store.GetPendingTasks(ctx, 50)
+	if err != nil {
+		slog.Error("parse pending: fetch", "err", err)
+		return
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	if s.parseSem == nil {
+		s.parseSem = make(chan struct{}, parseConcurrency)
+	}
+
+	now := time.Now()
+	for _, t := range tasks {
+		if until, ok := s.retryAfter.Load(t.ID); ok && now.Before(until.(time.Time)) {
+			continue
+		}
+		if _, loaded := s.parsing.LoadOrStore(t.ID, struct{}{}); loaded {
+			continue
+		}
+		select {
+		case s.parseSem <- struct{}{}:
+		default:
+			s.parsing.Delete(t.ID)
+			return
+		}
+		task := t
+		go func() {
+			defer func() {
+				<-s.parseSem
+				s.parsing.Delete(task.ID)
+			}()
+			s.parseOne(ctx, task)
+		}()
+	}
+}
+
+func (s *Scheduler) parseOne(ctx context.Context, t model.Task) {
+	proxyURL := s.proxyPicker.Pick(s.Cfg.Get().ParserProxies)
+	parseCtx, cancel := context.WithTimeout(ctx, parseTimeout)
+	res, err := parser.ParseWithProxy(parseCtx, t.SourceURL, proxyURL)
+	cancel()
+
+	if err != nil {
+		var pe *parser.Error
+		if !errors.As(err, &pe) {
+			s.retryAfter.Store(t.ID, time.Now().Add(parseRetryCooldown))
+			slog.Warn("parse link transient error", "task", t.ID, "proxy", parser.MaskProxyURL(proxyURL), "err", err)
+			return
+		}
+		s.retryAfter.Delete(t.ID)
+
+		tx, txErr := s.Store.BeginTx(ctx)
+		if txErr != nil {
+			slog.Error("parse fail: begin tx", "task", t.ID, "err", txErr)
+			return
+		}
+		ok, txErr := s.Store.FinishTask(ctx, tx, t.ID, model.TaskPending, model.TaskFailed, pe.Reason)
+		if txErr != nil || !ok {
+			_ = tx.Rollback(ctx)
+			if txErr != nil {
+				slog.Error("parse fail: finish", "task", t.ID, "err", txErr)
+			}
+			return
+		}
+		if txErr := s.Store.ReleaseOne(ctx, tx, t.CardID, t.ID); txErr != nil {
+			_ = tx.Rollback(ctx)
+			slog.Error("parse fail: release", "task", t.ID, "err", txErr)
+			return
+		}
+		_ = s.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{
+			TaskID: t.ID, FromStatus: model.TaskPending, ToStatus: model.TaskFailed,
+			ActorType: "system", Detail: store.RawJSON(map[string]any{"error": pe.Reason}),
+		})
+		if txErr := tx.Commit(ctx); txErr != nil {
+			slog.Error("parse fail: commit", "task", t.ID, "err", txErr)
+			return
+		}
+		slog.Info("task parse failed", "task", t.ID, "reason", pe.Reason)
+		return
+	}
+
+	s.retryAfter.Delete(t.ID)
+	expireAt := time.Now().Add(s.Cfg.Get().TaskExpire())
+	tx, txErr := s.Store.BeginTx(ctx)
+	if txErr != nil {
+		res.Session.Close()
+		slog.Error("parse ok: begin tx", "task", t.ID, "err", txErr)
+		return
+	}
+	ok, txErr := s.Store.SetParsed(ctx, tx, t.ID, res.Phone, res.Content, expireAt)
+	if txErr != nil || !ok {
+		_ = tx.Rollback(ctx)
+		res.Session.Close()
+		if txErr != nil {
+			slog.Error("parse ok: set parsed", "task", t.ID, "err", txErr)
+		}
+		return
+	}
+	_ = s.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{
+		TaskID: t.ID, FromStatus: model.TaskPending, ToStatus: model.TaskQueued,
+		ActorType: "system", Detail: store.RawJSON(map[string]any{"phone": res.Phone}),
+	})
+	if txErr := tx.Commit(ctx); txErr != nil {
+		res.Session.Close()
+		slog.Error("parse ok: commit", "task", t.ID, "err", txErr)
+		return
+	}
+	slog.Info("task parsed and queued", "task", t.ID, "has_session", res.Session != nil)
+
+	if res.Session != nil {
+		go s.watchVerification(ctx, t.ID, res.Session)
+	}
+}
+
+// watchVerification polls YDtwf on the preserved __Host-GAPS session and calls wcuxue
+// once Google confirms SMS arrival. Billing remains driven by the device send result.
+func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, sess *parser.Session) {
+	vctx, cancel := context.WithTimeout(rootCtx, verifyTimeout)
+	defer cancel()
+
+	shouldStop := func(c context.Context) bool {
+		t, err := s.Store.GetTaskByID(c, taskID)
+		if err != nil {
+			return false
+		}
+		return t.Status == model.TaskCancelled || t.Status == model.TaskFailed || t.Status == model.TaskExpired
+	}
+
+	status, elapsed, finErr := sess.WaitAndComplete(vctx, shouldStop)
+	if status == parser.VerifyAborted {
+		slog.Info("verification poll aborted", "task", taskID)
+		return
+	}
+
+	// Use a short fresh context for recording the audit event if rootCtx is still alive.
+	if rootCtx.Err() != nil {
+		return
+	}
+	recCtx, recCancel := context.WithTimeout(rootCtx, 5*time.Second)
+	defer recCancel()
+
+	task, err := s.Store.GetTaskByID(recCtx, taskID)
+	if err != nil {
+		slog.Error("verify record: get task", "task", taskID, "err", err)
+		return
+	}
+	detail := map[string]any{
+		"verify":    string(status),
+		"elapsed_s": math.Round(elapsed.Seconds()*10) / 10,
+	}
+	if finErr != nil {
+		detail["wcuxue_error"] = finErr.Error()
+	}
+
+	tx, err := s.Store.BeginTx(recCtx)
+	if err != nil {
+		slog.Error("verify record: begin tx", "task", taskID, "err", err)
+		return
+	}
+	_ = s.Store.InsertTaskEvent(recCtx, tx, &model.TaskEvent{
+		TaskID: taskID, FromStatus: task.Status, ToStatus: task.Status,
+		ActorType: "system", Detail: store.RawJSON(detail),
+	})
+	if err := tx.Commit(recCtx); err != nil {
+		slog.Error("verify record: commit", "task", taskID, "err", err)
+		return
+	}
+	slog.Info("verification poll finished", "task", taskID, "status", status, "elapsed_s", detail["elapsed_s"])
+}
+
+// failStalePending fails pending tasks that exceeded pendingTimeout and refunds their credit.
+func (s *Scheduler) failStalePending(ctx context.Context) {
+	stale, err := s.Store.StalePending(ctx, time.Now().Add(-pendingTimeout))
+	if err != nil {
+		slog.Error("stale pending", "err", err)
+		return
+	}
+	const reason = "链接解析超时"
+	failed := 0
+	for _, t := range stale {
+		tx, err := s.Store.BeginTx(ctx)
+		if err != nil {
+			slog.Error("stale pending: begin tx", "task", t.ID, "err", err)
+			continue
+		}
+		ok, err := s.Store.FinishTask(ctx, tx, t.ID, model.TaskPending, model.TaskFailed, reason)
+		if err != nil || !ok {
+			_ = tx.Rollback(ctx)
+			continue
+		}
+		if err := s.Store.ReleaseOne(ctx, tx, t.CardID, t.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			slog.Error("stale pending: release", "task", t.ID, "err", err)
+			continue
+		}
+		_ = s.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{
+			TaskID: t.ID, FromStatus: model.TaskPending, ToStatus: model.TaskFailed,
+			ActorType: "system", Detail: store.RawJSON(map[string]any{"error": reason}),
+		})
+		if err := tx.Commit(ctx); err != nil {
+			slog.Error("stale pending: commit", "task", t.ID, "err", err)
+			continue
+		}
+		s.retryAfter.Delete(t.ID)
+		failed++
+	}
+	if failed > 0 {
+		slog.Warn("pending tasks timed out", "count", failed)
 	}
 }

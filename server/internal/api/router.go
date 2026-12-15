@@ -59,6 +59,8 @@ func SetupRouter(admin *AdminHandler, client *ClientHandler, device *DeviceHandl
 		// Settings
 		aAuth.GET("/settings", admin.GetSettings)
 		aAuth.PUT("/settings", admin.PutSettings)
+		aAuth.GET("/parser-proxies", admin.GetParserProxies)
+		aAuth.PUT("/parser-proxies", admin.PutParserProxies)
 
 		// Logs
 		aAuth.GET("/logs", admin.ListLogs)

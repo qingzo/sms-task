@@ -56,3 +56,15 @@ func (s *Store) PutSettings(ctx context.Context, settings map[string]int, adminI
 	}
 	return tx.Commit(ctx)
 }
+
+func (s *Store) PutSettingJSON(ctx context.Context, key string, val any, adminID int64) error {
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = s.Pool.Exec(ctx,
+		`INSERT INTO settings (key, value, updated_by, updated_at) VALUES ($1, $2, $3, NOW())
+		 ON CONFLICT (key) DO UPDATE SET value=$2, updated_by=$3, updated_at=NOW()`,
+		key, raw, adminID)
+	return err
+}

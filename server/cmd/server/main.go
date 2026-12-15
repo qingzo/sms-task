@@ -54,7 +54,7 @@ func main() {
 		ExpireHours:       cfg.JWT.ExpireHours,
 		ClientExpireHours: cfg.JWT.ClientExpireHours,
 	}
-	appCfg := service.NewAppConfig(cfg.Defaults)
+	appCfg := service.NewAppConfig(cfg.Defaults, cfg.Parser.Proxies...)
 	if err := appCfg.Load(ctx, db); err != nil {
 		slog.Error("load settings", "err", err)
 		os.Exit(1)

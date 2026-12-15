@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"qr-task2/internal/parser"
 	"qr-task2/internal/service"
 	"qr-task2/internal/store"
 	"qr-task2/internal/ws"
@@ -428,6 +429,67 @@ func (h *AdminHandler) PutSettings(c *gin.Context) {
 	after := settingsMap(h.Cfg.Get())
 	_ = h.Store.InsertAudit(c, adminID, "update_settings", "settings", nil, before, after, c.ClientIP())
 	c.JSON(http.StatusOK, OK(after))
+}
+
+func (h *AdminHandler) GetParserProxies(c *gin.Context) {
+	proxies := h.Cfg.Get().ParserProxies
+	if proxies == nil {
+		proxies = []string{}
+	}
+	c.JSON(http.StatusOK, OK(gin.H{"proxies": proxies}))
+}
+
+func (h *AdminHandler) PutParserProxies(c *gin.Context) {
+	var req struct {
+		Proxies []string `json:"proxies"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, Err("参数错误"))
+		return
+	}
+	cleaned := make([]string, 0, len(req.Proxies))
+	seen := make(map[string]bool, len(req.Proxies))
+	for i, raw := range req.Proxies {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		norm, err := parser.ValidateProxyURL(s)
+		if err != nil {
+			c.JSON(http.StatusOK, R(400, fmt.Sprintf("第 %d 条代理无效：%s", i+1, err.Error()), nil))
+			return
+		}
+		if seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		cleaned = append(cleaned, norm)
+	}
+	if len(cleaned) > 200 {
+		c.JSON(http.StatusOK, R(400, "代理池最多配置 200 条", nil))
+		return
+	}
+
+	adminID := getAdminID(c)
+	beforeRaw := h.Cfg.Get().ParserProxies
+	if err := h.Store.PutSettingJSON(c, "parser_proxies", cleaned, adminID); err != nil {
+		c.JSON(http.StatusInternalServerError, Err("保存失败"))
+		return
+	}
+	h.Cfg.SetParserProxies(cleaned)
+	_ = h.Store.InsertAudit(c, adminID, "update_parser_proxies", "settings", nil,
+		gin.H{"count": len(beforeRaw), "proxies": maskProxyList(beforeRaw)},
+		gin.H{"count": len(cleaned), "proxies": maskProxyList(cleaned)},
+		c.ClientIP())
+	c.JSON(http.StatusOK, OK(gin.H{"proxies": cleaned}))
+}
+
+func maskProxyList(list []string) []string {
+	out := make([]string, len(list))
+	for i, raw := range list {
+		out[i] = parser.MaskProxyURL(raw)
+	}
+	return out
 }
 
 // ── Logs ──

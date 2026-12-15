@@ -21,6 +21,7 @@ type Values struct {
 	FuseThreshold           int
 	FuseDurationMinutes     int
 	HeartbeatTimeoutSeconds int
+	ParserProxies           []string
 }
 
 func (v Values) TaskExpire() time.Duration { return time.Duration(v.TaskExpireMinutes) * time.Minute }
@@ -42,8 +43,9 @@ type AppConfig struct {
 	v atomic.Pointer[Values]
 }
 
-func NewAppConfig(d config.Defaults) *AppConfig {
+func NewAppConfig(d config.Defaults, defaultProxies ...string) *AppConfig {
 	c := &AppConfig{}
+	proxies := append([]string(nil), defaultProxies...)
 	c.v.Store(&Values{
 		TaskExpireMinutes:       d.TaskExpireMinutes,
 		AckTimeoutSeconds:       d.AckTimeoutSeconds,
@@ -54,6 +56,7 @@ func NewAppConfig(d config.Defaults) *AppConfig {
 		FuseThreshold:           d.FuseThreshold,
 		FuseDurationMinutes:     d.FuseDurationMinutes,
 		HeartbeatTimeoutSeconds: d.HeartbeatTimeoutSeconds,
+		ParserProxies:           proxies,
 	})
 	return c
 }
@@ -82,6 +85,13 @@ func (c *AppConfig) Apply(m map[string]int) {
 	c.v.Store(&next)
 }
 
+// SetParserProxies replaces the parser proxy pool atomically.
+func (c *AppConfig) SetParserProxies(proxies []string) {
+	next := c.Get()
+	next.ParserProxies = append([]string(nil), proxies...)
+	c.v.Store(&next)
+}
+
 // Load reads the settings table and applies it.
 func (c *AppConfig) Load(ctx context.Context, st *store.Store) error {
 	rows, err := st.GetSettings(ctx)
@@ -90,6 +100,13 @@ func (c *AppConfig) Load(ctx context.Context, st *store.Store) error {
 	}
 	m := map[string]int{}
 	for _, r := range rows {
+		if r.Key == "parser_proxies" {
+			var list []string
+			if json.Unmarshal(r.Value, &list) == nil {
+				c.SetParserProxies(list)
+			}
+			continue
+		}
 		var n int
 		if json.Unmarshal(r.Value, &n) == nil {
 			m[r.Key] = n

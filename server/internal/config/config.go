@@ -3,15 +3,21 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 type Config struct {
-	Listen   string   `yaml:"listen"`
-	DB       DBConfig `yaml:"db"`
-	JWT      JWT      `yaml:"jwt"`
-	Defaults Defaults `yaml:"defaults"`
+	Listen   string       `yaml:"listen"`
+	DB       DBConfig     `yaml:"db"`
+	JWT      JWT          `yaml:"jwt"`
+	Defaults Defaults     `yaml:"defaults"`
+	Parser   ParserConfig `yaml:"parser"`
+}
+
+type ParserConfig struct {
+	Proxies []string `yaml:"proxies"`
 }
 
 type DBConfig struct {
@@ -79,6 +85,21 @@ func overrideFromEnv(c *Config) {
 	if v := os.Getenv("JWT_SECRET"); v != "" {
 		c.JWT.Secret = v
 	}
+	if v := os.Getenv("PARSER_PROXIES"); v != "" {
+		c.Parser.Proxies = splitNonEmpty(v)
+	} else if v := os.Getenv("PARSER_PROXY"); v != "" {
+		c.Parser.Proxies = splitNonEmpty(v)
+	}
+}
+
+func splitNonEmpty(raw string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func setDefaults(c *Config) {

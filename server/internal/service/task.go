@@ -29,18 +29,14 @@ func (ts *TaskService) SubmitTasks(ctx context.Context, cardID int64, urls []str
 	defer tx.Rollback(ctx)
 
 	ids := make([]int64, 0, len(urls))
-	expireAt := time.Now().Add(cfg.TaskExpire())
 
 	for _, u := range urls {
-		// Link parsing is handled by a separate step (not built yet), so tasks
-		// enter the queue directly with the source URL.
 		t := &model.Task{
 			TaskNo:    GenerateTaskNo(),
 			CardID:    cardID,
 			SourceURL: u,
-			Status:    model.TaskQueued,
+			Status:    model.TaskPending,
 			MaxRetry:  cfg.MaxRetry,
-			ExpireAt:  &expireAt,
 		}
 		if err := ts.Store.CreateTask(ctx, tx, t); err != nil {
 			return nil, fmt.Errorf("create task: %w", err)
@@ -51,7 +47,7 @@ func (ts *TaskService) SubmitTasks(ctx context.Context, cardID int64, urls []str
 			}
 			return nil, fmt.Errorf("freeze: %w", err)
 		}
-		evt := &model.TaskEvent{TaskID: t.ID, ToStatus: model.TaskQueued, ActorType: "client"}
+		evt := &model.TaskEvent{TaskID: t.ID, ToStatus: model.TaskPending, ActorType: "client"}
 		if err := ts.Store.InsertTaskEvent(ctx, tx, evt); err != nil {
 			return nil, fmt.Errorf("event: %w", err)
 		}
@@ -189,7 +185,7 @@ func (ts *TaskService) RetryTask(ctx context.Context, taskID int64, adminID int6
 	}
 	defer tx.Rollback(ctx)
 
-	ok, prev, cardID, err := ts.Store.RequeueTask(ctx, tx, taskID, time.Now().Add(cfg.TaskExpire()))
+	ok, prev, next, cardID, err := ts.Store.RequeueTask(ctx, tx, taskID, time.Now().Add(cfg.TaskExpire()))
 	if err != nil {
 		return err
 	}
@@ -203,6 +199,6 @@ func (ts *TaskService) RetryTask(ctx context.Context, taskID int64, adminID int6
 		return err
 	}
 	_ = ts.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{TaskID: taskID, FromStatus: prev,
-		ToStatus: model.TaskQueued, ActorType: "admin", ActorID: &adminID})
+		ToStatus: next, ActorType: "admin", ActorID: &adminID})
 	return tx.Commit(ctx)
 }

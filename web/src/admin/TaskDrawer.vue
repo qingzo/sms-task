@@ -40,14 +40,21 @@ const canRetry = computed(() => ['failed', 'expired'].includes(detail.value?.tas
 
 async function act(kind: 'cancel' | 'retry') {
   const t = detail.value!.task
+  const needParse = !t.target_phone
   const ok = await confirm(kind === 'cancel'
     ? { title: '取消任务', message: `取消任务 ${t.task_no}？冻结的 1 次会退回到卡密 ${t.card_code}。`, okText: '取消任务', danger: true }
-    : { title: '重试任务', message: `将任务 ${t.task_no} 重新放入队列，并从卡密 ${t.card_code} 重新冻结 1 次。`, okText: '重试' })
+    : {
+        title: '重试任务',
+        message: needParse
+          ? `将任务 ${t.task_no} 重新提交解析，并从卡密 ${t.card_code} 重新冻结 1 次。`
+          : `将任务 ${t.task_no} 重新放入队列，并从卡密 ${t.card_code} 重新冻结 1 次。`,
+        okText: '重试',
+      })
   if (!ok) return
   busy.value = true
   try {
     await adminApi.post(`/tasks/${t.id}/${kind}`)
-    toast(kind === 'cancel' ? '任务已取消，次数已退回' : '任务已重新排队')
+    toast(kind === 'cancel' ? '任务已取消，次数已退回' : (needParse ? '任务已重新提交解析' : '任务已重新排队'))
     emit('changed')
     await load(t.id)
   } catch (e) {

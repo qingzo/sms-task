@@ -25,10 +25,35 @@ function where(e: TaskEvent): string {
 
 function describe(e: TaskEvent): { title: string; note: string; tone: Tone } {
   const err = typeof e.detail?.error === 'string' ? e.detail.error : ''
+  const phone = typeof e.detail?.phone === 'string' ? e.detail.phone : ''
+  const verify = typeof e.detail?.verify === 'string' ? e.detail.verify : ''
+  const elapsed = typeof e.detail?.elapsed_s === 'number' ? `，耗时 ${e.detail.elapsed_s} 秒` : ''
   const loc = where(e)
+
+  if (verify === 'ok') {
+    const wcErr = typeof e.detail?.wcuxue_error === 'string' ? e.detail.wcuxue_error : ''
+    return {
+      title: 'Google 验证已确认',
+      note: wcErr ? `短信已到达，收尾异常（${wcErr}）` : `已调用 wcuxue 收尾${elapsed}`,
+      tone: 'ok',
+    }
+  }
+  if (verify === 'invalid') {
+    return { title: 'Google 验证会话失效', note: `对方返回回退态${elapsed}`, tone: 'warn' }
+  }
+  if (verify === 'timeout') {
+    return { title: 'Google 验证轮询超时', note: '超过 10 分钟未收到到达确认', tone: 'warn' }
+  }
+
   switch (e.to_status) {
+    case 'pending':
+      if (!e.from_status) return { title: '已提交，等待解析', note: '冻结 1 次', tone: 'dim' }
+      return { title: '重新等待解析', note: `${actorLabel[e.actor_type] ?? ''}手动重试，重新冻结 1 次`, tone: 'dim' }
     case 'queued':
-      if (!e.from_status) return { title: '已提交', note: `冻结 1 次`, tone: 'dim' }
+      if (!e.from_status) return { title: '已提交', note: '冻结 1 次', tone: 'dim' }
+      if (e.from_status === 'pending') {
+        return { title: '链接解析完成，进入排队', note: phone ? `目标号码 ${phone}` : '', tone: 'dim' }
+      }
       if (e.from_status === 'sending') {
         return { title: `发送失败，换卡重试（第 ${e.detail?.retry ?? ''} 次）`, note: [loc, err].filter(Boolean).join(' · '), tone: 'warn' }
       }
@@ -44,13 +69,18 @@ function describe(e: TaskEvent): { title: string; note: string; tone: Tone } {
     case 'success':
       return { title: '发送成功', note: [loc, '扣除 1 次'].filter(Boolean).join(' · '), tone: 'ok' }
     case 'failed':
+      if (e.from_status === 'pending') {
+        return { title: '链接解析失败', note: [err, '次数已退回'].filter(Boolean).join(' · '), tone: 'bad' }
+      }
       return { title: '发送失败', note: [loc, err, '次数已退回'].filter(Boolean).join(' · '), tone: 'bad' }
     case 'expired':
       return { title: '超时无人接单，已过期', note: '次数已退回', tone: 'warn' }
     case 'cancelled':
       return { title: '已取消', note: `${actorLabel[e.actor_type] ?? ''}操作，次数已退回`, tone: 'dim' }
-    default:
-      return { title: taskStatus[e.to_status]?.label ?? e.to_status, note: loc, tone: 'dim' }
+    default: {
+      const st = e.to_status as string
+      return { title: st, note: loc, tone: 'dim' }
+    }
   }
 }
 
@@ -64,6 +94,7 @@ const st = computed(() => taskStatus[t.value.status])
     <div class="kv"><span>状态</span><span><StatusBadge :tone="st.tone" :label="st.label" /></span></div>
     <div class="kv"><span>链接</span><span><a :href="t.source_url" target="_blank" rel="noopener" class="mono url">{{ t.source_url }}</a></span></div>
     <div v-if="t.target_phone" class="kv"><span>目标号码</span><span class="mono">{{ t.target_phone }}</span></div>
+    <div v-if="t.content" class="kv"><span>短信内容</span><span class="sms-content">{{ t.content }}</span></div>
     <div v-if="showDevices" class="kv"><span>卡密</span><span class="mono">{{ t.card_code }}</span></div>
     <div v-if="showDevices && t.device_name" class="kv"><span>设备 / SIM</span><span>{{ t.device_name }} / <span class="mono">{{ t.sim_phone || '号码未知' }}</span></span></div>
     <div v-if="t.attempt > 0" class="kv"><span>重试</span><span>{{ t.attempt }} / {{ t.max_retry }}</span></div>
@@ -89,6 +120,7 @@ const st = computed(() => taskStatus[t.value.status])
 <style scoped>
 .sect { padding: 12px 18px; border-bottom: 1px solid var(--line); }
 .url { font-size: 12px; }
+.sms-content { white-space: pre-wrap; }
 .tl-head { padding: 14px 18px 4px; }
 .timeline { list-style: none; margin: 0; padding: 0 18px 18px; }
 .tl-item { display: flex; gap: 12px; padding: 9px 0; position: relative; }

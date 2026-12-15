@@ -40,6 +40,50 @@ const form = ref<Record<Key, number | ''>>({} as Record<Key, number | ''>)
 const loadError = ref('')
 const busy = ref(false)
 
+// Parser proxy pool (stored in settings table as parser_proxies).
+const savedProxies = ref<string[]>([])
+const proxyText = ref('')
+const proxyBusy = ref(false)
+
+const proxyLines = computed(() =>
+  proxyText.value
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean),
+)
+const proxyMode = computed(() => {
+  const n = savedProxies.value.length
+  if (n === 0) return { label: '直连（未配置代理）', tone: 'dim' }
+  if (n === 1) return { label: '单代理', tone: 'doing' }
+  return { label: `代理池 · ${n} 个（轮询）`, tone: 'ok' }
+})
+const proxyError = computed(() => {
+  if (proxyLines.value.length > 200) return '最多配置 200 条代理'
+  for (let i = 0; i < proxyLines.value.length; i++) {
+    const raw = proxyLines.value[i]
+    try {
+      const u = new URL(raw)
+      if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(u.protocol)) {
+        return `第 ${i + 1} 行协议不支持，仅支持 http / https / socks5 / socks5h`
+      }
+      // WHATWG URL strips default ports (:80 / :443), so also check raw authority.
+      const authority = raw.slice(u.protocol.length + 2).split(/[/?#]/, 1)[0]
+      const hostPort = authority.includes('@') ? authority.slice(authority.lastIndexOf('@') + 1) : authority
+      const hasPort = !!u.port || /:\d+$/.test(hostPort)
+      if (!u.hostname || !hasPort) {
+        return `第 ${i + 1} 行必须包含主机和端口`
+      }
+    } catch {
+      return `第 ${i + 1} 行代理格式不正确`
+    }
+  }
+  return ''
+})
+const proxyDirty = computed(() => {
+  if (proxyLines.value.length !== savedProxies.value.length) return true
+  return proxyLines.value.some((v, i) => v !== savedProxies.value[i])
+})
+
 // How many cards follow the default limits and how many have their own.
 const sims = ref<Sim[] | null>(null)
 const simNote = computed(() => {
@@ -51,19 +95,37 @@ const simNote = computed(() => {
 
 async function load() {
   try {
-    const [s, devices] = await Promise.all([
+    const [s, devices, p] = await Promise.all([
       adminApi.get<Settings>('/settings'),
       adminApi.get<Device[]>('/devices').catch(() => null),
+      adminApi.get<{ proxies: string[] }>('/parser-proxies').catch(() => ({ proxies: [] })),
     ])
     saved.value = s
     form.value = { ...s }
     sims.value = devices?.flatMap((d) => d.sims) ?? null
+    savedProxies.value = p.proxies ?? []
+    proxyText.value = savedProxies.value.join('\n')
     loadError.value = ''
   } catch (e) {
     loadError.value = errMsg(e)
   }
 }
 load()
+
+async function saveProxies() {
+  if (proxyError.value || !proxyDirty.value) return
+  proxyBusy.value = true
+  try {
+    const r = await adminApi.put<{ proxies: string[] }>('/parser-proxies', { proxies: proxyLines.value })
+    savedProxies.value = r.proxies ?? []
+    proxyText.value = savedProxies.value.join('\n')
+    toast(savedProxies.value.length ? `代理已保存（${savedProxies.value.length} 条），立即生效` : '已切换为服务器直连')
+  } catch (e) {
+    toast(errMsg(e), true)
+  } finally {
+    proxyBusy.value = false
+  }
+}
 
 function invalid(it: Item): string {
   const v = form.value[it.key]
@@ -103,23 +165,56 @@ async function save() {
       </div>
     </div>
     <div v-if="loadError" class="callout warn">{{ loadError }}</div>
-    <div v-else-if="saved" class="set-grid">
-      <section v-for="g in groups" :key="g.title" class="panel set">
-        <div class="gh">
-          <h2>{{ g.title }}</h2>
-          <RouterLink v-if="g.title === 'SIM 卡默认限额' && simNote" to="/devices" class="note">{{ simNote }}</RouterLink>
+    <template v-else-if="saved">
+      <div class="set-grid">
+        <section v-for="g in groups" :key="g.title" class="panel set">
+          <div class="gh">
+            <h2>{{ g.title }}</h2>
+            <RouterLink v-if="g.title === 'SIM 卡默认限额' && simNote" to="/devices" class="note">{{ simNote }}</RouterLink>
+          </div>
+          <label v-for="it in g.items" :key="it.key" class="sg" :class="{ dirty: form[it.key] !== saved[it.key] }">
+            <span class="lbl">{{ it.label }}</span>
+            <span class="inline-unit">
+              <input :id="`set-${it.key}`" v-model.number="form[it.key]" type="number" :min="it.min" :max="it.max" :aria-invalid="!!invalid(it)" />
+              <span>{{ it.unit }}</span>
+            </span>
+            <span v-if="invalid(it)" class="err">{{ invalid(it) }}</span>
+            <span v-else class="hint">{{ it.hint }}</span>
+          </label>
+        </section>
+      </div>
+
+      <section class="panel proxy-panel">
+        <div class="between wrap" style="margin-bottom: 10px">
+          <div class="row wrap">
+            <h2>链接解析代理</h2>
+            <span class="badge" :class="proxyMode.tone"><span class="dot" />{{ proxyMode.label }}</span>
+          </div>
+          <div class="row">
+            <button v-if="proxyText.trim()" class="btn sm" :disabled="proxyBusy" @click="proxyText = ''">清空直连</button>
+            <button class="btn sm" :disabled="!proxyDirty || proxyBusy" @click="proxyText = savedProxies.join('\n')">撤销</button>
+            <button class="btn primary sm" :disabled="proxyBusy || !!proxyError || !proxyDirty" @click="saveProxies">
+              {{ proxyBusy ? '保存中…' : '保存代理' }}
+            </button>
+          </div>
         </div>
-        <label v-for="it in g.items" :key="it.key" class="sg" :class="{ dirty: form[it.key] !== saved[it.key] }">
-          <span class="lbl">{{ it.label }}</span>
-          <span class="inline-unit">
-            <input :id="`set-${it.key}`" v-model.number="form[it.key]" type="number" :min="it.min" :max="it.max" :aria-invalid="!!invalid(it)" />
-            <span>{{ it.unit }}</span>
+        <div class="field">
+          <textarea
+            id="set-parser-proxies"
+            v-model="proxyText"
+            class="mono proxy-input"
+            rows="4"
+            spellcheck="false"
+            placeholder="留空表示服务器直连；每行一条代理，如：&#10;http://127.0.0.1:7890&#10;socks5://user:pass@1.2.3.4:1080"
+            :aria-invalid="!!proxyError"
+          />
+          <span v-if="proxyError" class="err">{{ proxyError }}</span>
+          <span v-else class="hint">
+            支持 http://、https://、socks5://、socks5h://（可带账号密码）。填 1 条为单代理，填多条自动作为代理池按任务轮询；单条任务的短链解析与后台验证收尾全程复用同一代理，保存后立即生效。
           </span>
-          <span v-if="invalid(it)" class="err">{{ invalid(it) }}</span>
-          <span v-else class="hint">{{ it.hint }}</span>
-        </label>
+        </div>
       </section>
-    </div>
+    </template>
   </div>
 </template>
 
@@ -136,6 +231,9 @@ async function save() {
 .sg input[aria-invalid="true"] { border-color: var(--bad); }
 .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
 .err { font-size: 11px; color: var(--bad); }
+.proxy-panel { margin-top: 12px; padding: 16px 18px 18px; }
+.proxy-input { font-size: 12px; line-height: 1.6; }
+.proxy-input[aria-invalid="true"] { border-color: var(--bad); }
 @media (max-width: 960px) { .set-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .set-grid { grid-template-columns: 1fr; } }
 </style>

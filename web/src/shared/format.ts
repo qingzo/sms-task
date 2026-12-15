@@ -16,6 +16,7 @@ export const taskStatus: Record<TaskStatus, { label: string; tone: Tone }> = {
 /** Filter chips shared by the admin task list and the client feed. */
 export const taskFilters: { value: string; label: string }[] = [
   { value: '', label: '全部' },
+  { value: 'pending', label: '待解析' },
   { value: 'queued', label: '排队中' },
   { value: 'sending', label: '发送中' },
   { value: 'success', label: '成功' },

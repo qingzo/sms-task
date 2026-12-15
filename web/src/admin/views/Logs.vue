@@ -37,6 +37,7 @@ const actions: Record<string, string> = {
   cancel_task: '取消任务',
   retry_task: '重试任务',
   update_settings: '修改设置',
+  update_parser_proxies: '修改解析代理',
   change_password: '修改密码',
   set_sim_phone: '填写 SIM 号码',
 }
@@ -106,6 +107,12 @@ function summary(l: AuditLog): string {
         .filter((k) => a[k] !== b[k])
         .map((k) => `${settingNames[k] ?? k} ${b[k]} → ${a[k]}`)
         .join('；')
+    }
+    case 'update_parser_proxies': {
+      const bc = Number(g(b, 'count') ?? 0)
+      const ac = Number(g(a, 'count') ?? 0)
+      const fmt = (n: number) => (n === 0 ? '直连' : `${n} 个代理`)
+      return `${fmt(bc)} → ${fmt(ac)}`
     }
     default:
       return ''
