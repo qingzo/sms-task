@@ -1,0 +1,6 @@
+# HTTPS in front of nginx. Caddy obtains and renews the certificate for DOMAIN
+# by itself; DOMAIN must resolve to this server and ports 80/443 must be open.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy web:80
+}

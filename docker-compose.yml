@@ -1,0 +1,53 @@
+# AntCode: PostgreSQL + Go server + nginx (admin & client web)
+# Start:  cp .env.example .env  (set POSTGRES_PASSWORD and JWT_SECRET), then
+#         docker compose up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: qrtask-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qrtask}
+      POSTGRES_USER: ${POSTGRES_USER:-qrtask}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qrtask123}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qrtask}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    build: ./server
+    container_name: qrtask-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-qrtask}
+      DB_USER: ${POSTGRES_USER:-qrtask}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-qrtask123}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      LISTEN: ":8080"
+
+  web:
+    build: ./web
+    container_name: qrtask-web
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "${WEB_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  pgdata:

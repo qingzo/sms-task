@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.iml
+
+# release signing key: back these up somewhere safe, never commit them
+keystore.properties
+keystore/

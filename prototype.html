@@ -1,0 +1,661 @@
+<title>AntCode</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{
+  --pri:#4361EE;--pri2:#3651D4;--pri3:#EEF1FF;--pri4:#F5F7FE;
+  --bg:#F3F6FC;--card:#FFF;--ink:#152548;--sec:#5E6F8C;--muted:#96A3BA;
+  --line:#E4EAF5;--soft:#EDF2FF;
+  --ok:#0A9B72;--ok-bg:#E4F8F0;--doing:#3173D8;--doing-bg:#EAF3FF;
+  --warn:#CB810B;--warn-bg:#FFF6E3;--bad:#D94F59;--bad-bg:#FFF0F0;
+  --dim:#8895A7;--dim-bg:#EFF2F6;
+  --r:12px;--rs:7px;--shadow:0 4px 16px #1e3e8e06,0 1px 3px #132f6804;
+  --f:'DM Sans',system-ui,'Segoe UI','Microsoft YaHei',sans-serif;
+  --m:'DM Mono','Menlo',monospace;
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0C1222;--card:#151F33;--ink:#E2E8F0;--sec:#94A3B8;--muted:#64748B;
+  --line:#1E2D44;--soft:rgba(67,97,238,.12);--pri:#6B8AFF;--pri2:#5A7AFF;
+  --pri3:rgba(67,97,238,.15);--pri4:#0F1A2E;
+  --ok:#34D399;--ok-bg:rgba(10,155,114,.15);--doing:#60A5FA;--doing-bg:rgba(49,115,216,.15);
+  --warn:#FBBF24;--warn-bg:rgba(203,129,11,.15);--bad:#F87171;--bad-bg:rgba(217,79,89,.15);
+  --dim:#94A3B8;--dim-bg:rgba(137,149,167,.12);
+  --shadow:0 4px 16px #00000025;color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0C1222;--card:#151F33;--ink:#E2E8F0;--sec:#94A3B8;--muted:#64748B;
+  --line:#1E2D44;--soft:rgba(67,97,238,.12);--pri:#6B8AFF;--pri2:#5A7AFF;
+  --pri3:rgba(67,97,238,.15);--pri4:#0F1A2E;
+  --ok:#34D399;--ok-bg:rgba(10,155,114,.15);--doing:#60A5FA;--doing-bg:rgba(49,115,216,.15);
+  --warn:#FBBF24;--warn-bg:rgba(203,129,11,.15);--bad:#F87171;--bad-bg:rgba(217,79,89,.15);
+  --dim:#94A3B8;--dim-bg:rgba(137,149,167,.12);
+  --shadow:0 4px 16px #00000025;color-scheme:dark;
+}
+*,*::before,*::after{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);margin:0;font:14px/1.5 var(--f);
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  -webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:200;background:var(--card)}
+h1,h2,h3,p{margin:0}
+h2{font-size:15px;font-weight:700;letter-spacing:-.2px}
+small{font-size:12px;color:var(--muted)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{border:0;background:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0;cursor:pointer;white-space:nowrap;transition:background .12s,color .12s}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,textarea,select{border:1px solid var(--line);border-radius:var(--rs);background:var(--card);outline:none;padding:8px 11px;min-width:0}
+input:focus,textarea:focus,select:focus{border-color:var(--pri);box-shadow:0 0 0 3px var(--pri3)}
+textarea{resize:vertical}
+svg{flex-shrink:0;vertical-align:middle}
+[hidden]{display:none!important}
+.row{display:flex;align-items:center;gap:8px}
+.between{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wrap{flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+.mono{font-family:var(--m);font-variant-numeric:tabular-nums}
+.num{font-family:var(--m);font-variant-numeric:tabular-nums;font-weight:500}
+
+/* ── Buttons ── */
+.btn{border:1px solid var(--line);background:var(--card);border-radius:var(--rs);
+  min-height:32px;padding:5px 13px;font-size:13px;font-weight:500;box-shadow:0 1px 2px #0001}
+.btn:hover:not(:disabled){color:var(--pri);border-color:var(--pri);background:var(--pri3)}
+.btn.primary{background:linear-gradient(108deg,var(--pri),var(--pri2));color:#fff;border:0;font-weight:600;box-shadow:0 3px 8px #3458d620}
+.btn.primary:hover:not(:disabled){filter:brightness(1.08)}
+.btn.sm{min-height:28px;padding:3px 9px;font-size:12px}
+.btn.lg{min-height:42px;font-size:14px;border-radius:10px;font-weight:600;padding:6px 18px}
+
+/* ── Badge ── */
+.badge{font-size:12px;padding:2px 9px;border-radius:14px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-weight:500}
+.badge .dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex-shrink:0}
+.badge.ok{color:var(--ok);background:var(--ok-bg)} .badge.doing{color:var(--doing);background:var(--doing-bg)}
+.badge.warn{color:var(--warn);background:var(--warn-bg)} .badge.bad{color:var(--bad);background:var(--bad-bg)}
+.badge.dim{color:var(--dim);background:var(--dim-bg)}
+
+/* ── Panel / Table ── */
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);min-width:0}
+.scroll{overflow-x:auto}
+table{width:100%;border-spacing:0;white-space:nowrap;text-align:left;font-size:13px;color:var(--sec)}
+th,td{padding:0 14px;height:46px;border-bottom:1px solid var(--line)}
+th{height:36px;background:var(--pri4);color:var(--muted);font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
+th:first-child{border-radius:10px 0 0 0} th:last-child{border-radius:0 10px 0 0}
+td:first-child,th:first-child{padding-left:18px} td:last-child,th:last-child{padding-right:18px}
+tr:last-child td{border-bottom:0} tr:hover td{background:var(--pri3)}
+td .mono{color:var(--ink)}
+
+/* ── Header ── */
+header{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:env(safe-area-inset-top,0px);z-index:50}
+.topbar{max-width:1140px;margin:0 auto;height:52px;display:flex;align-items:center;gap:8px}
+.logo{display:flex;align-items:center;gap:7px;font:800 18px/1 var(--f);letter-spacing:-.6px;color:var(--ink)}
+.pagenav{display:flex;gap:24px;height:100%;align-items:stretch;margin-left:28px}
+.pagenav button{position:relative;color:var(--sec);font-size:14px;gap:6px;font-weight:500}
+.pagenav button:hover,.pagenav .on{color:var(--pri)}
+.pagenav .on{font-weight:650}
+.pagenav .on::after{content:'';position:absolute;bottom:0;left:50%;transform:translateX(-50%);width:65%;max-width:40px;height:2.5px;background:var(--pri);border-radius:2px 2px 0 0}
+.pagenav .cnt{font-size:10px;border-radius:8px;padding:1px 5px;font-weight:650;color:var(--pri);background:var(--soft)}
+.account{margin-left:auto;display:flex;align-items:center;gap:10px}
+.avatar{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:600;font-size:11px;background:linear-gradient(135deg,#DCEFFF,#DCE1FF);color:#345BE3}
+
+/* ── Proto bar ── */
+#mbar{max-width:1140px;margin:0 auto;display:flex;align-items:center;gap:6px;padding:8px 0 0}
+#mbar .t{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:2px 6px;border:1px solid var(--line);border-radius:3px}
+.mb{padding:4px 12px;border:1px solid var(--line);border-radius:5px;background:transparent;font:600 11px var(--f);color:var(--muted);cursor:pointer}
+.mb:hover{border-color:var(--pri);color:var(--pri)} .mb.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+
+/* ── Content ── */
+.content{max-width:1140px;margin:0 auto;padding:16px 0 32px}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.page-head h1{font-size:20px;font-weight:800;letter-spacing:-.4px}
+
+/* ── Stat Row ── */
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px}
+.st{padding:14px 16px;display:flex;align-items:center;gap:12px}
+.st-ic{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:var(--soft);color:var(--pri);flex-shrink:0}
+.st-ic.g{background:var(--ok-bg);color:var(--ok)} .st-ic.o{background:var(--warn-bg);color:var(--warn)} .st-ic.r{background:var(--bad-bg);color:var(--bad)}
+.st .num{font-size:20px;font-weight:600;line-height:1.1;color:var(--ink);letter-spacing:-.4px}
+
+/* ── Charts ── */
+.charts{display:grid;grid-template-columns:1.6fr 1fr;gap:10px;margin-bottom:14px}
+.cbox{padding:16px}
+.cbox h2{margin-bottom:10px;font-size:13px}
+.cwrap{position:relative;height:170px}
+
+/* ── Client Workspace ── */
+.ws{display:grid;grid-template-columns:minmax(260px,.55fr) minmax(0,1fr);gap:14px}
+.compose{padding:18px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.drop{border:1.5px dashed var(--line);border-radius:10px;min-height:170px;position:relative;background:var(--pri4);transition:.15s}
+.drop:focus-within{border-color:var(--pri);background:var(--soft)}
+.drop textarea{position:absolute;inset:10px;width:calc(100% - 20px);height:calc(100% - 20px);border:none;background:transparent;resize:none;font-size:13px;line-height:1.65;padding:0}
+.drop textarea:focus{box-shadow:none}
+.drop .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;pointer-events:none;transition:opacity .12s}
+.drop textarea:not(:placeholder-shown)+.ph{opacity:0}
+.feed{padding:16px;display:flex;flex-direction:column;gap:0;min-width:0;overflow:hidden}
+.feed-head{padding-bottom:10px}
+.chips{display:flex;gap:3px;margin:10px 0 4px;overflow-x:auto;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chips button{font-size:12px;color:var(--sec);padding:4px 10px;border-radius:6px;font-weight:500}
+.chips .on,.chips button:hover{color:var(--pri);background:var(--soft)}
+.chips .on{font-weight:600}
+.taskline{display:grid;align-items:center;grid-template-columns:minmax(120px,1.4fr) 1fr 68px 40px;gap:6px;min-height:60px;font-size:13px;border-bottom:1px solid var(--line);padding:0 2px}
+.taskline:last-child{border:0}
+.taskline:hover{background:var(--pri3)}
+.tk-id{display:flex;align-items:center;gap:10px}
+.tk-pic{display:grid;place-items:center;width:32px;height:32px;flex-shrink:0;border-radius:9px;background:var(--soft);color:var(--pri)}
+.tk-id strong{font-size:13px;color:var(--ink);font-weight:600}
+.tk-id small{font-size:11px;color:var(--muted);display:block;margin-top:1px}
+.tk-time{color:var(--muted);font-size:11px;text-align:right}
+.feed-pages{border-top:1px solid var(--line);padding:10px 0;font-size:12px}
+.pgb{width:26px;height:26px;border-radius:5px;border:1px solid var(--line);font-size:11px}
+.pgb:hover{color:var(--pri);background:var(--soft)} .pgb.on{color:var(--pri);border-color:var(--pri);background:var(--pri3)}
+.feed-rows{flex:1;min-height:280px;display:flex;flex-direction:column}
+
+/* ── Login ── */
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:16px;
+  background:radial-gradient(ellipse at 8% 25%,#DFEFFF,transparent 55%),radial-gradient(ellipse at 95% 95%,#E2E6FF,transparent 55%),var(--bg)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]) .login-wrap{
+  background:radial-gradient(ellipse at 8% 25%,rgba(67,97,238,.1),transparent 55%),radial-gradient(ellipse at 95% 95%,rgba(99,102,241,.1),transparent 55%),var(--bg)}}
+:root[data-theme="dark"] .login-wrap{background:radial-gradient(ellipse at 8% 25%,rgba(67,97,238,.1),transparent 55%),radial-gradient(ellipse at 95% 95%,rgba(99,102,241,.1),transparent 55%),var(--bg)}
+.login-panel{width:380px;max-width:100%;padding:32px;box-shadow:0 12px 50px #0d505810;display:grid;gap:18px}
+.field{display:grid;gap:5px;font-size:13px;font-weight:500}
+.field input{height:42px;font-size:14px;font-weight:400}
+
+/* ── Devices ── */
+.dev-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.dev-card{padding:16px}
+.sim-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:12px;flex-wrap:wrap}
+.sim-phone{font-family:var(--m);color:var(--ink);font-weight:500;min-width:95px}
+.carrier{font-size:10px;font-weight:600;padding:1px 6px;border-radius:3px;background:var(--dim-bg);color:var(--dim)}
+.bar-w{width:50px;height:3px;background:var(--line);border-radius:2px}
+.bar-f{height:100%;border-radius:2px;background:var(--pri)} .bar-f.hot{background:var(--warn)} .bar-f.full{background:var(--bad)}
+.sim-info{font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums;display:flex;gap:8px}
+.dot-on{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 5px var(--ok);display:inline-block}
+.dot-off{width:7px;height:7px;border-radius:50%;background:var(--bad);display:inline-block}
+
+/* ── Settings ── */
+.set-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.sg{margin-bottom:14px}
+.sg label{display:block;font-size:13px;font-weight:600;color:var(--ink);margin-bottom:4px}
+.sg .r{display:flex;align-items:center;gap:8px}
+.sg input[type=number]{max-width:90px;text-align:center;padding:6px 8px}
+.sg .u{font-size:12px;color:var(--muted)}
+.sg .h{font-size:11px;color:var(--muted);margin-top:3px}
+
+/* ── Filter ── */
+.fbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:12px}
+.fb{padding:4px 12px;border:1px solid var(--line);border-radius:14px;background:transparent;font:500 12px var(--f);color:var(--sec)}
+.fb:hover{border-color:var(--pri);color:var(--pri)} .fb.on{background:var(--soft);border-color:var(--pri);color:var(--pri);font-weight:600}
+.sbox{position:relative;margin-left:auto}
+.sbox svg{position:absolute;left:9px;top:8px;color:var(--muted)}
+.sbox input{padding:6px 8px 6px 30px;font-size:12px;width:180px;height:32px}
+
+/* ── Overlay / Modal ── */
+.overlay{position:fixed;z-index:60;inset:0;background:#0a192c55;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(2px);animation:fadeIn .12s}
+.modal{width:420px;max-width:100%;max-height:88dvh;overflow:auto;background:var(--card);box-shadow:0 20px 60px #0b24333d;border-radius:14px;animation:slideUp .15s ease}
+@keyframes slideUp{from{opacity:.5;transform:translateY(8px)}to{opacity:1;transform:none}}
+.mhead{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+.mhead h2{font-size:16px;font-weight:700}
+.mbody{padding:18px}
+.mfoot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--line)}
+
+/* ── Drawer (task detail) ── */
+.drawer-bg{position:fixed;z-index:60;inset:0;background:#0a192c44;backdrop-filter:blur(2px);animation:fadeIn .12s}
+.drawer{position:fixed;z-index:61;right:0;top:0;bottom:0;width:420px;max-width:92vw;background:var(--card);box-shadow:-8px 0 40px #0b24331a;overflow-y:auto;animation:slideIn .2s ease}
+@keyframes slideIn{from{transform:translateX(100%)}to{transform:none}}
+.drawer .mhead{position:sticky;top:0;background:var(--card);z-index:1}
+.timeline{padding:0 18px 18px}
+.tl-item{display:flex;gap:12px;padding:10px 0;position:relative}
+.tl-item:not(:last-child)::before{content:'';position:absolute;left:11px;top:34px;bottom:-2px;width:1px;background:var(--line)}
+.tl-dot{width:22px;height:22px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;background:var(--card);flex-shrink:0;z-index:1}
+.tl-dot.ok{border-color:var(--ok);color:var(--ok)} .tl-dot.doing{border-color:var(--doing);color:var(--doing)}
+.tl-dot.bad{border-color:var(--bad);color:var(--bad)} .tl-dot.dim{border-color:var(--dim);color:var(--dim)}
+.tl-body{font-size:13px;padding-top:1px}
+.tl-body strong{color:var(--ink);font-weight:600}
+.tl-body small{display:block;margin-top:2px}
+.kv{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:6px 0}
+.kv>span:first-child{color:var(--muted)}
+.kv>span:last-child{text-align:right;overflow-wrap:anywhere;min-width:0;color:var(--ink)}
+
+/* ── Log ── */
+.la{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;padding:2px 7px;border-radius:4px;background:var(--soft);color:var(--pri)}
+.la.sys{background:var(--dim-bg);color:var(--dim)}
+
+/* ── WS indicator ── */
+.ws-dot{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 4px var(--ok);display:inline-block;margin-right:4px}
+
+/* ── Toast ── */
+.toast{position:fixed;z-index:100;left:50%;bottom:24px;transform:translateX(-50%);background:var(--card);border:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:10px 16px;border-radius:9px;max-width:90vw;box-shadow:0 6px 24px #142f4518;pointer-events:none;animation:pop .18s}
+@keyframes pop{from{opacity:0;transform:translate(-50%,6px)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+
+/* ── Mobile nav scroll ── */
+@media(max-width:810px){
+  .topbar{flex-wrap:wrap;height:auto;gap:0}
+  .logo{height:46px;font-size:16px}
+  .pagenav{order:3;width:100%;height:38px;gap:0;justify-content:space-around;margin-left:0;overflow-x:auto;scrollbar-width:none;border-top:1px solid var(--line)}
+  .pagenav::-webkit-scrollbar{display:none}
+  .pagenav button{font-size:13px;flex-shrink:0;padding:0 8px}
+  .account{gap:6px} .avatar{width:24px;height:24px;font-size:10px}
+  .content{padding:12px 0 24px}
+  .ws{grid-template-columns:1fr}
+  .charts{grid-template-columns:1fr}
+  .stats{grid-template-columns:repeat(3,1fr);gap:6px}
+  .st{padding:10px;gap:8px} .st-ic{width:30px;height:30px;border-radius:8px} .st .num{font-size:16px}
+  .dev-grid{grid-template-columns:1fr}
+  .set-grid{grid-template-columns:1fr}
+  .page-head h1{font-size:17px}
+}
+@media(max-width:580px){
+  .stats{grid-template-columns:repeat(2,1fr)} .st-ic{display:none}
+  .taskline{grid-template-columns:1fr 60px 36px;gap:3px;min-height:52px}
+  .taskline .tk-time{display:none}
+  .sbox input{width:140px}
+  .drawer{width:100%;max-width:100%}
+}
+/* ── Mobile table reflow ── */
+@media(max-width:640px){
+  .reflow table,.reflow tbody{display:block}
+  .reflow thead{display:none}
+  .reflow tr{display:grid;grid-template-columns:1fr 1fr;align-items:center;border-bottom:1px solid var(--line);padding:10px 14px;gap:4px}
+  .reflow tr:hover{background:var(--pri3)}
+  .reflow td{display:flex;align-items:center;gap:6px;height:auto;padding:0;border:0;font-size:12px;min-height:22px}
+  .reflow td:first-child{grid-column:1/-1;font-weight:600;color:var(--ink);font-size:13px}
+  .reflow td:nth-child(even):not(:first-child):not(:last-child){justify-content:flex-end}
+  .reflow td[data-l]:before{content:attr(data-l);color:var(--muted);font-size:10px;font-weight:400;margin-right:4px}
+  .reflow td:last-child{grid-column:1/-1;justify-content:flex-end}
+}
+.view{display:none}.view.active{display:block}
+</style>
+
+<!-- ═══ SVG Defs (reuse logo) ═══ -->
+<svg hidden><defs>
+  <linearGradient id="lg" x1="0" x2=".85" y2="1"><stop stop-color="#7BA4FF"/><stop offset="1" stop-color="#4361EE"/></linearGradient>
+  <symbol id="ico-logo" viewBox="0 0 40 40"><path d="M16 4h8L11 36H1z" fill="url(#lg)"/><path d="M16 4h8l15 32H29z" fill="#3651D4"/><path d="M16 4h8l-4 10z" fill="#2A3FBB"/><rect x="16.5" y="25" width="7" height="7" rx="1.5" fill="#6B8AFF"/></symbol>
+  <symbol id="ico-send" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 10h12M12 6l4 4-4 4"/></symbol>
+  <symbol id="ico-link" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 4H5a2 2 0 00-2 2v9a2 2 0 002 2h10a2 2 0 002-2v-3"/><path d="M15 3l-7 7"/><path d="M11 3h4v4"/></symbol>
+  <symbol id="ico-grid" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="11" y="2" width="7" height="7" rx="1.5"/><rect x="2" y="11" width="7" height="7" rx="1.5"/><rect x="11" y="11" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="ico-list" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="16" height="16" rx="2"/><path d="M6 7h8M6 10h8M6 13h5"/></symbol>
+  <symbol id="ico-card" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="16" height="12" rx="2"/><path d="M2 8h16"/><path d="M6 12h3"/></symbol>
+  <symbol id="ico-phone" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="1" width="10" height="18" rx="2"/><circle cx="10" cy="16" r="1"/></symbol>
+  <symbol id="ico-gear" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3"/><path d="M10 1v3m0 12v3M1 10h3m12 0h3M3.5 3.5l2 2m9 9 2 2M16.5 3.5l-2 2m-9 9-2 2"/></symbol>
+  <symbol id="ico-log" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h12a2 2 0 012 2v14l-3-2-3 2-3-2-3 2V4a2 2 0 012-2z"/><path d="M7 7h6M7 10h4"/></symbol>
+  <symbol id="ico-search" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="6"/><path d="M14 14l4 4"/></symbol>
+  <symbol id="ico-plus" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 4v12M4 10h12"/></symbol>
+  <symbol id="ico-check" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 10l3 3 7-7"/></symbol>
+  <symbol id="ico-x" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 5l10 10M15 5L5 15"/></symbol>
+  <symbol id="ico-clock" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="8"/><path d="M10 6v4l3 3"/></symbol>
+  <symbol id="ico-chevl" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4l-6 6 6 6"/></symbol>
+  <symbol id="ico-chevr" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 4l6 6-6 6"/></symbol>
+</defs></svg>
+
+<!-- ═══ MODE BAR ═══ -->
+<div id="mbar"><span class="t">原型</span>
+  <button class="mb on" onclick="switchMode('client')">客户端</button>
+  <button class="mb" onclick="switchMode('admin')">管理端</button>
+  <span style="margin-left:auto;font-size:11px;color:var(--muted)"><span class="ws-dot"></span>WebSocket 已连接</span>
+</div>
+
+<!-- ═══ CLIENT ═══ -->
+<div id="app-c">
+  <!-- Login -->
+  <div id="c-login" class="login-wrap">
+    <div class="login-panel panel">
+      <div class="logo" style="justify-content:center"><svg width="30" height="30"><use href="#ico-logo"/></svg>AntCode</div>
+      <div style="text-align:center"><h2 style="font-size:20px">登录</h2><p style="font-size:12px;color:var(--muted);margin-top:4px">输入卡密进入工作台</p></div>
+      <div class="field"><label>卡密</label><input type="text" id="ck" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="19" autocomplete="off" style="font-family:var(--m);font-size:15px;letter-spacing:.05em;text-transform:uppercase"></div>
+      <button class="btn primary lg" style="width:100%" onclick="cLogin()">进入工作台</button>
+      <small style="text-align:center">卡密由管理员提供，请妥善保管</small>
+    </div>
+  </div>
+  <!-- Workspace -->
+  <div id="c-ws" hidden>
+    <header><div class="topbar">
+      <div class="logo"><svg width="24" height="24"><use href="#ico-logo"/></svg>AntCode</div>
+      <nav class="pagenav"><button class="on"><svg width="15" height="15"><use href="#ico-grid"/></svg>工作台</button><button><svg width="15" height="15"><use href="#ico-list"/></svg>记录</button></nav>
+      <div class="account">
+        <span class="num" style="font-size:12px;color:var(--sec)">剩余 <b style="color:var(--pri);font-size:15px">128</b> 次</span>
+        <div class="avatar">客</div>
+        <button style="font-size:11px;color:var(--muted)" onclick="cLogout()">退出</button>
+      </div>
+    </div></header>
+    <div class="content">
+      <div class="ws">
+        <!-- Compose -->
+        <div class="panel compose">
+          <div class="between"><h2>提交链接</h2><span id="lcnt" style="font-size:11px;color:var(--muted)"></span></div>
+          <div class="drop">
+            <textarea id="urlin" placeholder=" " oninput="cntLn()"></textarea>
+            <div class="ph">
+              <svg width="28" height="28" viewBox="0 0 20 20" fill="none" stroke="var(--pri)" stroke-width="1.2" opacity=".4"><use href="#ico-link"/></svg>
+              <p style="font-size:13px;color:var(--sec);font-weight:500;margin-top:4px">粘贴链接，一行一个</p>
+              <small>支持批量提交</small>
+            </div>
+          </div>
+          <button class="btn primary" style="width:100%" onclick="submit()"><svg width="16" height="16"><use href="#ico-send"/></svg>提交任务</button>
+          <small style="text-align:center"><svg width="12" height="12" style="vertical-align:-1px"><use href="#ico-clock"/></svg> 每条消耗 1 次</small>
+        </div>
+        <!-- Feed -->
+        <div class="panel feed">
+          <div class="feed-head between"><h2>最近任务</h2>
+            <div class="sbox" style="margin-left:0"><svg width="13" height="13"><use href="#ico-search"/></svg><input placeholder="搜索…" style="width:130px"></div>
+          </div>
+          <div class="chips" id="c-chips">
+            <button class="on">全部<span style="font-size:10px;margin-left:2px;opacity:.6">42</span></button>
+            <button>成功</button><button>发送中</button><button>排队</button><button>失败</button><button>过期</button>
+          </div>
+          <div class="feed-rows" id="cfeed"></div>
+          <div class="feed-pages between"><small>共 42 条</small><div class="row" style="gap:4px">
+            <button class="pgb" disabled><svg width="12" height="12"><use href="#ico-chevl"/></svg></button>
+            <button class="pgb on">1</button><button class="pgb">2</button><button class="pgb">3</button>
+            <button class="pgb"><svg width="12" height="12"><use href="#ico-chevr"/></svg></button>
+          </div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ ADMIN ═══ -->
+<div id="app-a" hidden>
+  <header><div class="topbar">
+    <div class="logo"><svg width="24" height="24"><use href="#ico-logo"/></svg>AntCode</div>
+    <nav class="pagenav" id="anav">
+      <button class="on" data-p="overview"><svg width="15" height="15"><use href="#ico-grid"/></svg>概览</button>
+      <button data-p="tasks"><svg width="15" height="15"><use href="#ico-list"/></svg>任务<span class="cnt">12</span></button>
+      <button data-p="cards"><svg width="15" height="15"><use href="#ico-card"/></svg>卡密</button>
+      <button data-p="devices"><svg width="15" height="15"><use href="#ico-phone"/></svg>设备</button>
+      <button data-p="settings"><svg width="15" height="15"><use href="#ico-gear"/></svg>设置</button>
+      <button data-p="logs"><svg width="15" height="15"><use href="#ico-log"/></svg>日志</button>
+    </nav>
+    <div class="account"><span class="ws-dot"></span><div class="avatar">管</div><span style="font-size:12px;font-weight:500">admin</span></div>
+  </div></header>
+
+  <!-- ─ Overview ─ -->
+  <div id="v-overview" class="view active">
+    <div class="content">
+      <div class="page-head"><h1>概览</h1><small>12 月 15 日 · 系统运行正常</small></div>
+      <div class="stats">
+        <div class="panel st"><div class="st-ic"><svg width="18" height="18"><use href="#ico-send"/></svg></div><div><small>今日任务</small><div class="num">847</div></div></div>
+        <div class="panel st"><div class="st-ic g"><svg width="18" height="18"><use href="#ico-check"/></svg></div><div><small>成功率</small><div class="num">96.2%</div></div></div>
+        <div class="panel st"><div class="st-ic"><svg width="18" height="18"><use href="#ico-phone"/></svg></div><div><small>在线设备</small><div class="num">4<span style="font-size:13px;color:var(--muted)">/5</span></div></div></div>
+        <div class="panel st"><div class="st-ic"><svg width="18" height="18"><use href="#ico-card"/></svg></div><div><small>可用 SIM</small><div class="num">7<span style="font-size:13px;color:var(--muted)">/8</span></div></div></div>
+        <div class="panel st"><div class="st-ic o"><svg width="18" height="18"><use href="#ico-clock"/></svg></div><div><small>排队中</small><div class="num">12</div></div></div>
+      </div>
+      <div class="charts">
+        <div class="panel cbox"><h2>24 小时发送趋势</h2><div class="cwrap"><canvas id="ch1"></canvas></div></div>
+        <div class="panel cbox"><h2>失败原因</h2><div class="cwrap"><canvas id="ch2"></canvas></div></div>
+      </div>
+      <div class="panel" style="overflow:hidden">
+        <div class="between" style="padding:14px 18px 0"><h2>最新任务</h2><button class="btn sm" onclick="navTo('tasks')">查看全部</button></div>
+        <div class="scroll reflow"><table><thead><tr><th>任务号</th><th>链接</th><th>状态</th><th>卡密</th><th>设备</th><th>时间</th></tr></thead><tbody id="otb"></tbody></table></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─ Tasks ─ -->
+  <div id="v-tasks" class="view">
+    <div class="content">
+      <div class="page-head"><h1>任务管理</h1></div>
+      <div class="fbar">
+        <button class="fb on">全部</button><button class="fb">成功</button><button class="fb">发送中</button><button class="fb">排队中</button><button class="fb">失败</button><button class="fb">已过期</button>
+        <div class="sbox"><svg width="13" height="13"><use href="#ico-search"/></svg><input placeholder="搜索任务号或链接…"></div>
+      </div>
+      <div class="panel" style="overflow:hidden"><div class="scroll reflow"><table>
+        <thead><tr><th>任务号</th><th>链接</th><th>号码</th><th>状态</th><th>卡密</th><th>设备/SIM</th><th>时间</th><th></th></tr></thead>
+        <tbody id="ttb"></tbody>
+      </table></div></div>
+    </div>
+  </div>
+
+  <!-- ─ Cards ─ -->
+  <div id="v-cards" class="view">
+    <div class="content">
+      <div class="page-head"><h1>卡密管理</h1><div class="row" style="gap:6px">
+        <button class="btn primary sm" onclick="openModal('gen')"><svg width="14" height="14"><use href="#ico-plus"/></svg>批量生成</button>
+        <button class="btn sm">导出</button>
+      </div></div>
+      <div class="panel" style="overflow:hidden"><div class="scroll reflow"><table>
+        <thead><tr><th>卡密</th><th>总次数</th><th>已用</th><th>剩余</th><th>状态</th><th>批次</th><th>创建时间</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr><td class="mono" style="color:var(--ink);font-weight:500">QX7K-9M2P-HD4R</td><td class="mono">500</td><td class="mono">312</td><td class="mono" style="color:var(--pri);font-weight:600">188</td><td><span class="badge ok"><span class="dot"></span>正常</span></td><td>B2024-001</td><td>12-10 09:30</td><td><button class="btn sm" onclick="openModal('recharge')">充值</button></td></tr>
+          <tr><td class="mono" style="color:var(--ink);font-weight:500">BN3F-TW8L-RK6J</td><td class="mono">200</td><td class="mono">45</td><td class="mono" style="color:var(--pri);font-weight:600">155</td><td><span class="badge ok"><span class="dot"></span>正常</span></td><td>B2024-001</td><td>12-12 15:20</td><td><button class="btn sm" onclick="openModal('recharge')">充值</button></td></tr>
+          <tr><td class="mono" style="color:var(--ink);font-weight:500">YP5H-GA2C-MX9V</td><td class="mono">100</td><td class="mono">100</td><td class="mono" style="color:var(--muted)">0</td><td><span class="badge warn"><span class="dot"></span>已用完</span></td><td>B2024-002</td><td>12-08 11:00</td><td><button class="btn sm" onclick="openModal('recharge')">充值</button></td></tr>
+          <tr><td class="mono" style="color:var(--ink);font-weight:500">DL4S-WQ7N-FE1B</td><td class="mono">300</td><td class="mono">0</td><td class="mono" style="color:var(--muted)">300</td><td><span class="badge dim"><span class="dot"></span>已禁用</span></td><td>B2024-003</td><td>12-14 08:45</td><td><button class="btn sm">启用</button></td></tr>
+        </tbody>
+      </table></div></div>
+    </div>
+  </div>
+
+  <!-- ─ Devices ─ -->
+  <div id="v-devices" class="view">
+    <div class="content">
+      <div class="page-head"><h1>设备管理</h1><div class="row" style="gap:6px">
+        <button class="btn primary sm"><svg width="14" height="14"><use href="#ico-plus"/></svg>注册码</button>
+        <small>在线 4 / 总计 5</small>
+      </div></div>
+      <div class="dev-grid" id="dg"></div>
+    </div>
+  </div>
+
+  <!-- ─ Settings ─ -->
+  <div id="v-settings" class="view">
+    <div class="content">
+      <div class="page-head"><h1>系统设置</h1></div>
+      <div class="set-grid">
+        <div class="panel" style="padding:18px">
+          <h2 style="margin-bottom:14px">任务规则</h2>
+          <div class="sg"><label>任务有效期</label><div class="r"><input type="number" value="5"><span class="u">分钟</span></div><div class="h">超时无设备接单自动过期</div></div>
+          <div class="sg"><label>接单确认超时</label><div class="r"><input type="number" value="20"><span class="u">秒</span></div><div class="h">派发后设备确认的最长等待</div></div>
+          <div class="sg"><label>失败重试次数</label><div class="r"><input type="number" value="2"><span class="u">次</span></div><div class="h">每次重试自动换卡</div></div>
+        </div>
+        <div class="panel" style="padding:18px">
+          <h2 style="margin-bottom:14px">SIM 卡限制</h2>
+          <div class="sg"><label>单卡总使用上限</label><div class="r"><input type="number" value="500"><span class="u">次（总计）</span></div><div class="h">0 表示不限制。达到上限后该卡不再参与调度</div></div>
+          <div class="sg"><label>单卡日上限</label><div class="r"><input type="number" value="100"><span class="u">次 / 天</span></div></div>
+          <div class="sg"><label>发送间隔</label><div class="r"><input type="number" value="60"><span class="u">秒</span></div><div class="h">同一张卡两次发送之间的最小间隔</div></div>
+          <div class="sg"><label>熔断阈值</label><div class="r"><input type="number" value="3"><span class="u">次连续失败</span></div><div class="h">达到后自动暂停 30 分钟</div></div>
+        </div>
+      </div>
+      <div style="margin-top:14px"><button class="btn primary">保存设置</button></div>
+    </div>
+  </div>
+
+  <!-- ─ Logs ─ -->
+  <div id="v-logs" class="view">
+    <div class="content">
+      <div class="page-head"><h1>操作日志</h1></div>
+      <div class="panel" style="overflow:hidden"><div class="scroll reflow"><table>
+        <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>目标</th><th>详情</th></tr></thead>
+        <tbody>
+          <tr><td>12-15 14:08</td><td><span class="la">admin</span></td><td>充值</td><td class="mono" style="color:var(--ink)">QX7K-9M2P</td><td style="color:var(--muted)">+200 次，总计 500</td></tr>
+          <tr><td>12-15 13:55</td><td><span class="la">admin</span></td><td>禁用卡密</td><td class="mono" style="color:var(--ink)">DL4S-WQ7N</td><td style="color:var(--muted)">客户申请暂停</td></tr>
+          <tr><td>12-15 11:30</td><td><span class="la">admin</span></td><td>批量生成</td><td>B2024-003</td><td style="color:var(--muted)">5 张 × 300 次</td></tr>
+          <tr><td>12-15 11:02</td><td><span class="la sys">系统</span></td><td>设备离线</td><td>设备-04</td><td style="color:var(--muted)">心跳超时，2 任务退回</td></tr>
+          <tr><td>12-15 10:45</td><td><span class="la sys">系统</span></td><td>SIM 熔断</td><td class="mono" style="color:var(--ink)">138****7291</td><td style="color:var(--muted)">连续失败 3 次</td></tr>
+          <tr><td>12-15 09:30</td><td><span class="la">admin</span></td><td>修改设置</td><td>任务有效期</td><td style="color:var(--muted)">3→5 分钟</td></tr>
+        </tbody>
+      </table></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Modals ═══ -->
+<div id="modal-gen" hidden>
+  <div class="overlay" onclick="closeModal(event)">
+    <div class="modal" onclick="event.stopPropagation()">
+      <div class="mhead"><h2>批量生成卡密</h2><button onclick="closeAll()"><svg width="18" height="18"><use href="#ico-x"/></svg></button></div>
+      <div class="mbody" style="display:grid;gap:14px">
+        <div class="field"><label>生成数量</label><input type="number" value="10" min="1" max="100"></div>
+        <div class="field"><label>每张次数</label><input type="number" value="200" min="1"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div class="field"><label>有效期</label><div class="row"><input type="number" value="30" style="flex:1"><span style="font-size:12px;color:var(--muted)">天</span></div></div>
+          <div class="field"><label>批次号</label><input value="B2024-004"></div>
+        </div>
+        <div class="field"><label>备注（可选）</label><input placeholder="客户名称或用途"></div>
+      </div>
+      <div class="mfoot"><button class="btn" onclick="closeAll()">取消</button><button class="btn primary" onclick="closeAll();toast('已生成 10 张卡密')">生成</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="modal-recharge" hidden>
+  <div class="overlay" onclick="closeModal(event)">
+    <div class="modal" onclick="event.stopPropagation()">
+      <div class="mhead"><h2>充值</h2><button onclick="closeAll()"><svg width="18" height="18"><use href="#ico-x"/></svg></button></div>
+      <div class="mbody" style="display:grid;gap:14px">
+        <div style="background:var(--pri4);border-radius:8px;padding:12px 14px">
+          <div class="between"><span style="font-size:12px;color:var(--muted)">当前余额</span><span class="num" style="font-size:18px;color:var(--pri)">188 次</span></div>
+        </div>
+        <div class="field"><label>充值次数</label><input type="number" value="200" min="1"></div>
+        <div class="field"><label>备注（可选）</label><input placeholder="充值原因"></div>
+      </div>
+      <div class="mfoot"><button class="btn" onclick="closeAll()">取消</button><button class="btn primary" onclick="closeAll();toast('充值成功 +200 次')">确认充值</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="drawer-task" hidden>
+  <div class="drawer-bg" onclick="closeAll()"></div>
+  <div class="drawer">
+    <div class="mhead"><h2>任务详情</h2><button onclick="closeAll()"><svg width="18" height="18"><use href="#ico-x"/></svg></button></div>
+    <div style="padding:14px 18px;display:grid;gap:6px;border-bottom:1px solid var(--line)">
+      <div class="kv"><span>任务号</span><span class="mono" style="font-weight:500">T1215001</span></div>
+      <div class="kv"><span>链接</span><span class="mono" style="font-size:12px">crm.example.com/v/8f3a2d</span></div>
+      <div class="kv"><span>目标号码</span><span class="mono">138****6721</span></div>
+      <div class="kv"><span>卡密</span><span class="mono">QX7K-9M2P-HD4R</span></div>
+      <div class="kv"><span>设备</span><span>设备-03 / 138****3301</span></div>
+      <div class="kv"><span>状态</span><span><span class="badge ok"><span class="dot"></span>成功</span></span></div>
+    </div>
+    <div style="padding:14px 18px 4px"><h2>状态时间线</h2></div>
+    <div class="timeline">
+      <div class="tl-item"><div class="tl-dot ok"><svg width="10" height="10"><use href="#ico-check"/></svg></div><div class="tl-body"><strong>发送成功</strong><small>14:02:38 · 设备-03 确认送达</small></div></div>
+      <div class="tl-item"><div class="tl-dot doing">●</div><div class="tl-body"><strong>发送中</strong><small>14:02:15 · 设备-03 / 138****3301</small></div></div>
+      <div class="tl-item"><div class="tl-dot doing">●</div><div class="tl-body"><strong>设备已接单</strong><small>14:02:12 · 设备-03 确认</small></div></div>
+      <div class="tl-item"><div class="tl-dot dim">●</div><div class="tl-body"><strong>调度派发</strong><small>14:02:10 · 分配给 设备-03 / SIM 138****3301</small></div></div>
+      <div class="tl-item"><div class="tl-dot dim">●</div><div class="tl-body"><strong>进入排队</strong><small>14:01:55 · 解析完成，号码 138****6721</small></div></div>
+      <div class="tl-item"><div class="tl-dot dim">●</div><div class="tl-body"><strong>已提交</strong><small>14:01:52 · 卡密 QX7K，冻结 1 次</small></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+let mode='client';
+
+/* ═══ Mode ═══ */
+function switchMode(m){
+  mode=m;
+  $('app-c').hidden=m!=='client';$('app-a').hidden=m!=='admin';
+  document.querySelectorAll('.mb').forEach(b=>b.classList.toggle('on',b.textContent.trim()===(m==='client'?'客户端':'管理端')));
+  if(m==='admin')initCharts();
+}
+
+/* ═══ Client ═══ */
+function cLogin(){$('c-login').hidden=true;$('c-ws').hidden=false}
+function cLogout(){$('c-ws').hidden=true;$('c-login').hidden=false;$('ck').value=''}
+function cntLn(){const n=$('urlin').value.split('\n').filter(l=>l.trim()).length;$('lcnt').textContent=n?n+' 条':''}
+function submit(){const v=$('urlin').value.trim();if(!v)return;const n=v.split('\n').filter(l=>l.trim()).length;$('urlin').value='';$('lcnt').textContent='';toast('已提交 '+n+' 条任务')}
+$('ck').addEventListener('input',function(){let v=this.value.replace(/[^A-Za-z0-9]/g,'').toUpperCase(),p=[];for(let i=0;i<v.length&&i<16;i+=4)p.push(v.slice(i,i+4));this.value=p.join('-')});
+
+/* ═══ Client Feed ═══ */
+const cTasks=[
+  {id:'T1215001',url:'crm.example.com/v/8f3a2d',st:'ok',s:'成功',t:'14:02'},
+  {id:'T1215002',url:'crm.example.com/v/1b7e9c',st:'doing',s:'发送中',t:'14:05'},
+  {id:'T1215003',url:'crm.example.com/v/e4d2a1',st:'ok',s:'成功',t:'13:58'},
+  {id:'T1215004',url:'crm.example.com/v/77dc3f',st:'warn',s:'已过期',t:'13:40'},
+  {id:'T1215005',url:'crm.example.com/v/9a1f5b',st:'ok',s:'成功',t:'13:35'},
+  {id:'T1215006',url:'crm.example.com/v/c28e4d',st:'bad',s:'失败',t:'13:22'},
+  {id:'T1215007',url:'crm.example.com/v/a73b82',st:'ok',s:'成功',t:'13:10'},
+  {id:'T1215008',url:'crm.example.com/v/f52c19',st:'dim',s:'排队中',t:'13:08'},
+];
+$('cfeed').innerHTML=cTasks.map(t=>`<div class="taskline"><div class="tk-id"><div class="tk-pic"><svg width="14" height="14"><use href="#ico-link"/></svg></div><div><strong>${t.id}</strong><small>${t.url}</small></div></div><span class="badge ${t.st}"><span class="dot"></span>${t.s}</span><span class="tk-time">${t.t}</span><button style="font-size:11px;color:var(--pri)" onclick="openDrawer()">详情</button></div>`).join('');
+
+/* ═══ Chips ═══ */
+document.querySelectorAll('.chips,.fbar').forEach(c=>c.addEventListener('click',e=>{const b=e.target.closest('button');if(!b||!c.contains(b))return;c.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on')}));
+
+/* ═══ Admin Nav ═══ */
+function navTo(p){
+  document.querySelectorAll('#anav button').forEach(b=>{b.classList.toggle('on',b.dataset.p===p)});
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  $('v-'+p).classList.add('active');
+  if(p==='overview')initCharts();
+}
+document.querySelectorAll('#anav button[data-p]').forEach(b=>b.addEventListener('click',()=>navTo(b.dataset.p)));
+
+/* ═══ Admin Tasks ═══ */
+const tasks=[
+  {no:'T1215001',url:'crm.example.com/v/8f3a2d',ph:'138****6721',st:'ok',s:'成功',c:'QX7K',d:'设备-03/138****3301',t:'14:02'},
+  {no:'T1215002',url:'crm.example.com/v/1b7e9c',ph:'155****4482',st:'doing',s:'发送中',c:'QX7K',d:'设备-01/186****2210',t:'14:05'},
+  {no:'T1215003',url:'crm.example.com/v/e4d2a1',ph:'189****1130',st:'dim',s:'排队中',c:'BN3F',d:'—',t:'14:06'},
+  {no:'T1215004',url:'crm.example.com/v/77dc3f',ph:'136****8854',st:'warn',s:'已过期',c:'QX7K',d:'—',t:'13:40'},
+  {no:'T1215005',url:'crm.example.com/v/c28e4d',ph:'152****3397',st:'bad',s:'失败',c:'BN3F',d:'设备-02/139****5560',t:'13:55'},
+  {no:'T1215006',url:'crm.example.com/v/9a1f5b',ph:'185****0021',st:'ok',s:'成功',c:'QX7K',d:'设备-05/177****8812',t:'13:35'},
+  {no:'T1215007',url:'crm.example.com/v/a73b82',ph:'130****7749',st:'ok',s:'成功',c:'BN3F',d:'设备-01/186****2210',t:'13:22'},
+  {no:'T1215008',url:'crm.example.com/v/f52c19',ph:'158****2206',st:'ok',s:'成功',c:'QX7K',d:'设备-03/138****3301',t:'13:10'},
+];
+$('otb').innerHTML=tasks.slice(0,5).map(t=>`<tr><td class="mono" style="color:var(--ink)">${t.no}</td><td class="mono" style="max-width:160px;overflow:hidden;text-overflow:ellipsis">${t.url}</td><td><span class="badge ${t.st}"><span class="dot"></span>${t.s}</span></td><td class="mono">${t.c}</td><td>${t.d}</td><td>${t.t}</td></tr>`).join('');
+$('ttb').innerHTML=tasks.map(t=>`<tr><td class="mono" style="color:var(--ink)">${t.no}</td><td class="mono" style="max-width:150px;overflow:hidden;text-overflow:ellipsis">${t.url}</td><td class="mono">${t.ph}</td><td><span class="badge ${t.st}"><span class="dot"></span>${t.s}</span></td><td class="mono">${t.c}</td><td style="font-size:12px">${t.d}</td><td>${t.t}</td><td><button style="font-size:11px;color:var(--pri)" onclick="openDrawer()">详情</button></td></tr>`).join('');
+
+/* ═══ Devices (with total + daily limits) ═══ */
+const devs=[
+  {n:'设备-01',on:true,ip:'192.168.1.101',hb:'12 秒前',sims:[
+    {ph:'186****2210',c:'联通',ds:45,dl:100,ts:312,tl:500},
+    {ph:'138****9087',c:'移动',ds:38,dl:100,ts:156,tl:0},
+  ]},
+  {n:'设备-02',on:true,ip:'192.168.1.102',hb:'8 秒前',sims:[
+    {ph:'139****5560',c:'移动',ds:32,dl:100,ts:421,tl:500},
+  ]},
+  {n:'设备-03',on:true,ip:'192.168.1.103',hb:'3 秒前',sims:[
+    {ph:'138****3301',c:'移动',ds:67,dl:100,ts:487,tl:500},
+    {ph:'155****4418',c:'联通',ds:52,dl:100,ts:89,tl:500},
+  ]},
+  {n:'设备-04',on:false,ip:'192.168.1.104',hb:'离线 47 分钟',sims:[
+    {ph:'136****7291',c:'移动',ds:0,dl:100,ts:3,tl:5},
+  ]},
+  {n:'设备-05',on:true,ip:'192.168.1.105',hb:'6 秒前',sims:[
+    {ph:'177****8812',c:'电信',ds:51,dl:100,ts:220,tl:0},
+    {ph:'150****6634',c:'移动',ds:44,dl:100,ts:500,tl:500},
+  ]},
+];
+function simBar(v,mx){const p=mx?v/mx*100:0;return `<div class="bar-w"><div class="bar-f${p>=100?' full':p>=80?' hot':''}" style="width:${Math.min(p,100)}%"></div></div>`}
+function simStatus(ts,tl){
+  if(tl>0&&ts>=tl)return '<span class="badge bad" style="font-size:10px;padding:1px 6px"><span class="dot"></span>已达上限</span>';
+  if(tl>0&&ts>=tl*.9)return '<span class="badge warn" style="font-size:10px;padding:1px 6px"><span class="dot"></span>即将上限</span>';
+  return '';
+}
+$('dg').innerHTML=devs.map(d=>`<div class="panel dev-card">
+  <div class="between" style="margin-bottom:4px"><div class="row" style="gap:8px"><span class="${d.on?'dot-on':'dot-off'}"></span><h3 style="font-size:14px">${d.n}</h3></div><small>${d.ip}</small></div>
+  <div style="font-size:11px;color:var(--muted);margin-bottom:6px">心跳: ${d.hb}</div>
+  ${d.sims.map(s=>`<div class="sim-row">
+    <span class="sim-phone">${s.ph}</span><span class="carrier">${s.c}</span>
+    <div class="sim-info">
+      <span>今日 ${s.ds}/${s.dl}</span>${simBar(s.ds,s.dl)}
+      <span>累计 ${s.ts}/${s.tl||'∞'}</span>
+    </div>
+    ${simStatus(s.ts,s.tl)}
+  </div>`).join('')}
+</div>`).join('');
+
+/* ═══ Modals ═══ */
+function openModal(id){$('modal-'+id).hidden=false}
+function openDrawer(){$('drawer-task').hidden=false}
+function closeModal(e){if(e.target===e.currentTarget)closeAll()}
+function closeAll(){document.querySelectorAll('[id^=modal-],[id^=drawer-]').forEach(m=>m.hidden=true)}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeAll()});
+
+/* ═══ Charts ═══ */
+let ch1,ch2;
+function initCharts(){
+  const isDark=window.matchMedia('(prefers-color-scheme:dark)').matches&&document.documentElement.getAttribute('data-theme')!=='light'||document.documentElement.getAttribute('data-theme')==='dark';
+  const c={text:isDark?'#94A3B8':'#6B7C9A',grid:isDark?'rgba(148,163,184,.07)':'rgba(21,37,72,.04)',pri:isDark?'#6B8AFF':'#4361EE',fill:isDark?'rgba(107,138,255,.07)':'rgba(67,97,238,.05)',bar:isDark?'#334155':'#D6E0F2'};
+  const e1=$('ch1');if(!e1)return;
+  if(ch1)ch1.destroy();
+  const hrs=Array.from({length:24},(_,i)=>String(i).padStart(2,'0')+':00');
+  ch1=new Chart(e1,{type:'line',data:{labels:hrs,datasets:[{data:[2,1,0,0,1,3,18,42,65,78,82,71,58,63,72,68,55,41,28,15,9,6,4,3],borderColor:c.pri,backgroundColor:c.fill,fill:true,tension:.35,borderWidth:1.5,pointRadius:0,pointHoverRadius:4,pointHoverBackgroundColor:c.pri,pointHoverBorderColor:'#fff',pointHoverBorderWidth:2}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'rgba(15,23,42,.88)',titleColor:'#fff',bodyColor:'#CBD5E1',borderWidth:0,cornerRadius:6,padding:8,displayColors:false,callbacks:{label:x=>x.parsed.y+' 条'}}},scales:{x:{grid:{display:false},ticks:{color:c.text,font:{size:10},maxTicksLimit:8},border:{display:false}},y:{grid:{color:c.grid},ticks:{color:c.text,font:{size:10},maxTicksLimit:4},border:{display:false},beginAtZero:true}},interaction:{mode:'index',intersect:false}}});
+  const e2=$('ch2');if(!e2)return;
+  if(ch2)ch2.destroy();
+  ch2=new Chart(e2,{type:'bar',data:{labels:['号码无效','网络超时','运营商拦截','设备异常','其他'],datasets:[{data:[42,18,12,7,3],backgroundColor:c.bar,hoverBackgroundColor:c.pri,borderRadius:{topRight:3,bottomRight:3},borderSkipped:false,barThickness:16}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'rgba(15,23,42,.88)',titleColor:'#fff',bodyColor:'#CBD5E1',borderWidth:0,cornerRadius:6,padding:8,displayColors:false,callbacks:{label:x=>x.parsed.x+' 次'}}},scales:{x:{grid:{color:c.grid},ticks:{color:c.text,font:{size:10},maxTicksLimit:4},border:{display:false},beginAtZero:true},y:{grid:{display:false},ticks:{color:c.text,font:{size:11,weight:'500'}},border:{display:false}}}}});
+}
+
+/* ═══ Toast ═══ */
+function toast(t){const e=document.createElement('div');e.className='toast';e.innerHTML='<svg width="16" height="16" style="color:var(--ok)"><use href="#ico-check"/></svg>'+t;document.body.appendChild(e);setTimeout(()=>e.remove(),2200)}
+</script>

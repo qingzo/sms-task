@@ -1,0 +1,27 @@
+# HTTPS deployment: Caddy takes ports 80/443 and gets the certificate automatically.
+#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+# Set DOMAIN in .env; it must already resolve to this server.
+
+services:
+  web:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: qrtask-caddy
+    restart: unless-stopped
+    depends_on:
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:-antqr.koibox.date}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

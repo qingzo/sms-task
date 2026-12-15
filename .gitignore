@@ -1,0 +1,9 @@
+# secrets
+.env
+
+# build output
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+server/bin/
+*.exe

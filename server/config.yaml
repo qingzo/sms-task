@@ -1,0 +1,25 @@
+listen: ":8080"
+
+db:
+  host: "localhost"
+  port: 5432
+  name: "qrtask"
+  user: "qrtask"
+  password: "qrtask123"
+  max_conns: 20
+
+jwt:
+  secret: "change-me-in-production"
+  expire_hours: 72          # admin token expiry
+  client_expire_hours: 24   # client (card) token expiry
+
+defaults:
+  task_expire_minutes: 5    # task queued → expired
+  ack_timeout_seconds: 20   # device must ack within
+  max_retry: 2              # failed → retry with new SIM
+  sim_daily_limit: 100      # per SIM per day
+  sim_total_limit: 0        # 0 = unlimited
+  send_interval_seconds: 60 # min gap between sends on same SIM
+  fuse_threshold: 3         # consecutive failures → fuse
+  fuse_duration_minutes: 30
+  heartbeat_timeout_seconds: 90
