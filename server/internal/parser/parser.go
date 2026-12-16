@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/http/cookiejar"
@@ -35,11 +36,64 @@ var (
 	rePhone    = regexp.MustCompile(`^\+?\d{3,20}$`)
 )
 
+// VerifyReport summarizes what happened during WaitAndComplete for logs and task events.
+type VerifyReport struct {
+	Status       VerifyStatus
+	Elapsed      time.Duration
+	Polls        int
+	Errors       int
+	LastHTTP     int
+	LastPayload  string
+	LastError    string
+	WcuxueStatus int
+	WcuxueError  string
+}
+
+// PollLogFunc is an optional callback invoked after each YDtwf poll for structured logging.
+type PollLogFunc func(poll int, httpStatus int, payload string, err error)
+
+// StepLog describes a single redacted HTTP step during Parse or WaitAndComplete.
+type StepLog struct {
+	Step       string
+	Attempt    int
+	Proxy      string
+	HTTPStatus int
+	LatencyMs  int
+	Payload    string
+	Error      string
+}
+
+// StepLogFunc is an optional callback invoked after each HTTP step (steps 1–9).
+type StepLogFunc func(StepLog)
+
+func emitStep(onStep StepLogFunc, taskID int64, l StepLog) {
+	if l.Attempt <= 0 {
+		l.Attempt = 1
+	}
+	if l.Error != "" {
+		slog.Warn("parser http",
+			"task", taskID, "step", l.Step, "attempt", l.Attempt,
+			"proxy", l.Proxy, "http", l.HTTPStatus, "ms", l.LatencyMs,
+			"payload", l.Payload, "err", l.Error,
+		)
+	} else {
+		slog.Info("parser http",
+			"task", taskID, "step", l.Step, "attempt", l.Attempt,
+			"proxy", l.Proxy, "http", l.HTTPStatus, "ms", l.LatencyMs,
+			"payload", l.Payload,
+		)
+	}
+	if onStep != nil {
+		onStep(l)
+	}
+}
+
 // Result is what a submitted verification link resolves to.
 type Result struct {
-	Phone   string   // 收件号码（短号如 96831 / 244444 或手机号，去掉空格与横线）
-	Content string   // 要发送的短信正文（原样保留）
-	Session *Session // 保活会话，用于后台异步轮询 YDtwf 与 wcuxue 收尾
+	Phone        string   // 收件号码（短号如 96831 / 244444 或手机号，去掉空格与横线）
+	Content      string   // 要发送的短信正文（原样保留）
+	Session      *Session // 保活会话，用于后台异步轮询 YDtwf 与 wcuxue 收尾
+	SessionError string   // 非空表示 JjY9N 未拿到有效会话，仅作日志/事件记录
 }
 
 // Error is a permanent link-level failure reason shown directly to clients and admins.
@@ -74,6 +128,8 @@ type Session struct {
 	checksum   string
 	ladder     []int
 	proxyLabel string
+	taskID     int64
+	onStep     StepLogFunc
 }
 
 // Close releases idle HTTP connections held by the session.
@@ -92,58 +148,110 @@ func (s *Session) ProxyLabel() string {
 }
 
 // PollOnce performs a single YDtwf poll.
-// Returns (statusCode, arrived, invalid, err).
-func (s *Session) PollOnce(ctx context.Context) (arrived bool, invalid bool, err error) {
-	status, payload, err := callRPC(ctx, s.client, s.origin, s.dpvUI, s.ua,
+// Returns (httpStatus, payloadText, arrived, invalid, err).
+func (s *Session) PollOnce(ctx context.Context) (httpStatus int, payloadText string, arrived bool, invalid bool, err error) {
+	status, payload, rawSnippet, err := callRPC(ctx, s.client, s.origin, s.dpvUI, s.ua,
 		s.at, s.fsid, s.bl, s.dsh,
 		"YDtwf", []any{s.uuid, s.checksum, s.dsh, nil, nil, s.token}, "verify")
 	if err != nil {
-		return false, false, err
+		// Stale keep-alive connections through proxies often EOF after 40-70s idle; drop idle conns and retry once.
+		if ctx.Err() == nil {
+			s.Close()
+			status, payload, rawSnippet, err = callRPC(ctx, s.client, s.origin, s.dpvUI, s.ua,
+				s.at, s.fsid, s.bl, s.dsh,
+				"YDtwf", []any{s.uuid, s.checksum, s.dsh, nil, nil, s.token}, "verify")
+		}
+		if err != nil {
+			return 0, "", false, false, err
+		}
 	}
+	payloadText = formatPayload(payload, rawSnippet)
 	if status >= 500 || status == http.StatusTooManyRequests {
-		return false, false, fmt.Errorf("YDtwf HTTP %d", status)
+		return status, payloadText, false, false, fmt.Errorf("YDtwf HTTP %d", status)
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return false, true, nil
+		return status, payloadText, false, true, nil
 	}
 	arr, ok := payload.([]any)
 	if !ok || len(arr) == 0 {
-		return false, false, fmt.Errorf("YDtwf unexpected payload (HTTP %d)", status)
+		return status, payloadText, false, false, fmt.Errorf("YDtwf unexpected payload (HTTP %d: %s)", status, payloadText)
 	}
 	code, ok := toInt(arr[0])
 	if !ok {
-		return false, false, fmt.Errorf("YDtwf non-numeric state")
+		return status, payloadText, false, false, fmt.Errorf("YDtwf non-numeric state (%s)", payloadText)
 	}
 	switch code {
 	case 2:
-		return true, false, nil
+		return status, payloadText, true, false, nil
 	case 3:
-		return false, true, nil
+		return status, payloadText, false, true, nil
 	default:
-		return false, false, nil
+		return status, payloadText, false, false, nil
 	}
 }
 
-// Complete calls wcuxue to finalize verification once YDtwf reports arrival ([2]).
-func (s *Session) Complete(ctx context.Context) error {
-	status, _, err := callRPC(ctx, s.client, s.origin, s.dpvUI, s.ua,
-		s.at, s.fsid, s.bl, s.dsh,
-		"wcuxue", []any{s.token}, "success")
-	if err != nil {
-		return err
+// Complete calls wcuxue (with up to 3 attempts on transient errors) to finalize verification once YDtwf reports [2].
+func (s *Session) Complete(ctx context.Context) (int, error) {
+	var lastStatus int
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			s.Close()
+			select {
+			case <-ctx.Done():
+				return lastStatus, ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		t0 := time.Now()
+		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		status, payload, rawSnippet, err := callRPC(reqCtx, s.client, s.origin, s.dpvUI, s.ua,
+			s.at, s.fsid, s.bl, s.dsh,
+			"wcuxue", []any{s.token}, "success")
+		cancel()
+		ms := int(time.Since(t0).Milliseconds())
+		payloadText := formatPayload(payload, rawSnippet)
+		lastStatus = status
+		if err != nil {
+			emitStep(s.onStep, s.taskID, StepLog{
+				Step: "wcuxue", Attempt: attempt + 1, Proxy: proxyLogLabel(s.proxyLabel),
+				LatencyMs: ms, Error: err.Error(),
+			})
+			lastErr = err
+			continue
+		}
+		if status >= 500 || status == http.StatusTooManyRequests {
+			lastErr = fmt.Errorf("wcuxue HTTP %d", status)
+			emitStep(s.onStep, s.taskID, StepLog{
+				Step: "wcuxue", Attempt: attempt + 1, Proxy: proxyLogLabel(s.proxyLabel),
+				HTTPStatus: status, LatencyMs: ms, Payload: payloadText, Error: lastErr.Error(),
+			})
+			continue
+		}
+		if status >= 400 {
+			errMsg := fmt.Sprintf("wcuxue HTTP %d (%s)", status, payloadText)
+			emitStep(s.onStep, s.taskID, StepLog{
+				Step: "wcuxue", Attempt: attempt + 1, Proxy: proxyLogLabel(s.proxyLabel),
+				HTTPStatus: status, LatencyMs: ms, Payload: payloadText, Error: errMsg,
+			})
+			return status, errors.New(errMsg)
+		}
+		emitStep(s.onStep, s.taskID, StepLog{
+			Step: "wcuxue", Attempt: attempt + 1, Proxy: proxyLogLabel(s.proxyLabel),
+			HTTPStatus: status, LatencyMs: ms, Payload: payloadText,
+		})
+		return status, nil
 	}
-	if status >= 400 {
-		return fmt.Errorf("wcuxue HTTP %d", status)
-	}
-	return nil
+	return lastStatus, lastErr
 }
 
 // WaitAndComplete polls YDtwf following Google's backoff ladder until the SMS arrives
 // (then calls wcuxue), the session becomes invalid, shouldStop returns true, or ctx expires.
-func (s *Session) WaitAndComplete(ctx context.Context, shouldStop func(context.Context) bool) (VerifyStatus, time.Duration, error) {
+func (s *Session) WaitAndComplete(ctx context.Context, shouldStop func(context.Context) bool, onPoll PollLogFunc) VerifyReport {
 	defer s.Close()
 
 	start := time.Now()
+	rep := VerifyReport{}
 	ladder := s.ladder
 	if len(ladder) == 0 {
 		ladder = defaultLadder
@@ -158,60 +266,107 @@ func (s *Session) WaitAndComplete(ctx context.Context, shouldStop func(context.C
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			rep.Elapsed = time.Since(start)
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return VerifyTimeout, time.Since(start), nil
+				rep.Status = VerifyTimeout
+			} else {
+				rep.Status = VerifyAborted
 			}
-			return VerifyAborted, time.Since(start), nil
+			return rep
 		case <-timer.C:
 		}
 
 		if shouldStop != nil && shouldStop(ctx) {
-			return VerifyAborted, time.Since(start), nil
+			rep.Elapsed = time.Since(start)
+			rep.Status = VerifyAborted
+			return rep
 		}
 
+		tPoll := time.Now()
 		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		arrived, invalid, err := s.PollOnce(reqCtx)
+		httpStatus, payloadText, arrived, invalid, err := s.PollOnce(reqCtx)
 		cancel()
+		pollMs := int(time.Since(tPoll).Milliseconds())
+
+		rep.Polls++
+		if httpStatus > 0 {
+			rep.LastHTTP = httpStatus
+		}
+		if payloadText != "" {
+			rep.LastPayload = payloadText
+		}
+		errStr := ""
 		if err != nil {
+			errStr = err.Error()
+		}
+		emitStep(s.onStep, s.taskID, StepLog{
+			Step: "YDtwf", Attempt: rep.Polls, Proxy: proxyLogLabel(s.proxyLabel),
+			HTTPStatus: httpStatus, LatencyMs: pollMs, Payload: payloadText, Error: errStr,
+		})
+		if onPoll != nil {
+			onPoll(rep.Polls, httpStatus, payloadText, err)
+		}
+
+		if err != nil {
+			rep.Errors++
+			rep.LastError = err.Error()
 			if ctx.Err() != nil {
+				rep.Elapsed = time.Since(start)
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return VerifyTimeout, time.Since(start), nil
+					rep.Status = VerifyTimeout
+				} else {
+					rep.Status = VerifyAborted
 				}
-				return VerifyAborted, time.Since(start), nil
+				return rep
 			}
-			// Transient network / 5xx blip: keep polling on the ladder until ctx deadline.
+			// Transient network / 5xx / parse blip: keep polling on the ladder until ctx deadline.
 			continue
 		}
 		if invalid {
-			return VerifyInvalid, time.Since(start), nil
+			rep.Elapsed = time.Since(start)
+			rep.Status = VerifyInvalid
+			return rep
 		}
 		if arrived {
-			finCtx, finCancel := context.WithTimeout(ctx, 15*time.Second)
-			finErr := s.Complete(finCtx)
-			finCancel()
-			return VerifyOK, time.Since(start), finErr
+			wStatus, finErr := s.Complete(ctx)
+			rep.WcuxueStatus = wStatus
+			if finErr != nil {
+				rep.WcuxueError = finErr.Error()
+			}
+			rep.Elapsed = time.Since(start)
+			rep.Status = VerifyOK
+			return rep
 		}
 	}
 }
 
 // Client executes the Google device phone verification link parser.
-// Zero value uses the real Google endpoints with direct/env proxy networking.
+// Zero value uses the real Google endpoints with direct networking.
 type Client struct {
-	AccountsOrigin string // defaults to https://accounts.google.com
-	PhoneUA        string // defaults to iPhone Safari UA
-	ProxyURL       string // optional http/https/socks5/socks5h proxy URL
+	AccountsOrigin string      // defaults to https://accounts.google.com
+	PhoneUA        string      // defaults to iPhone Safari UA
+	ProxyURL       string      // optional http/https/socks5/socks5h proxy URL
+	TaskID         int64       // optional task ID attached to per-step HTTP logs
+	OnStep         StepLogFunc // optional per-step persistence hook
 }
 
-// Parse resolves one submitted link directly (or via standard HTTP(S)_PROXY env vars).
+// Parse resolves one submitted link directly.
 // A *Error means the link itself is bad (fail immediately); any other error is temporary
 // (network, timeout, 5xx) and should be retried on the next round.
 func Parse(ctx context.Context, rawURL string) (Result, error) {
 	return (&Client{}).Parse(ctx, rawURL)
 }
 
-// ParseWithProxy resolves one submitted link through the given proxy URL (empty = direct/env).
+// ParseWithProxy resolves one submitted link through the given proxy URL (empty = direct).
 func ParseWithProxy(ctx context.Context, rawURL, proxyURL string) (Result, error) {
 	return (&Client{ProxyURL: proxyURL}).Parse(ctx, rawURL)
+}
+
+func proxyLogLabel(masked string) string {
+	if masked == "" {
+		return "direct"
+	}
+	return masked
 }
 
 // Parse runs Steps 1–7 from 短信方案.md and returns the SMS phone, verbatim content,
@@ -248,11 +403,21 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		}
 	}()
 
+	maskedProxy := MaskProxyURL(c.ProxyURL)
+	proxyTag := proxyLogLabel(maskedProxy)
+
 	// Step 1: Resolve short link → normalized begin URL using an independent client (no cookies carried into begin).
+	tStep := time.Now()
 	beginURL, err := resolveBeginURL(ctx, tr, origin, ua, link)
 	if err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "shorturl", Proxy: proxyTag, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+		})
 		return Result{}, err
 	}
+	emitStep(c.OnStep, c.TaskID, StepLog{
+		Step: "shorturl", Proxy: proxyTag, HTTPStatus: http.StatusOK, LatencyMs: int(time.Since(tStep).Milliseconds()), Payload: "ok",
+	})
 
 	// Step 2: Brand-new cookie jar for begin → initiate (__Host-GAPS continuity starts here).
 	jar, err := cookiejar.New(nil)
@@ -265,10 +430,18 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		Timeout:   20 * time.Second,
 	}
 
+	tStep = time.Now()
 	initHTML, initStatus, err := getInitiatePage(ctx, httpClient, ua, beginURL)
 	if err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "begin", Proxy: proxyTag, HTTPStatus: initStatus, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+		})
 		return Result{}, err
 	}
+	emitStep(c.OnStep, c.TaskID, StepLog{
+		Step: "begin", Proxy: proxyTag, HTTPStatus: initStatus, LatencyMs: int(time.Since(tStep).Milliseconds()),
+		Payload: fmt.Sprintf("%d bytes", len(initHTML)),
+	})
 	if initStatus >= 500 || initStatus == http.StatusTooManyRequests {
 		return Result{}, fmt.Errorf("begin HTTP %d", initStatus)
 	}
@@ -276,21 +449,31 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		return Result{}, &Error{Reason: "链接已失效"}
 	}
 	if strings.Contains(strings.ToLower(initHTML), "used too many times") {
+		emitStep(c.OnStep, c.TaskID, StepLog{Step: "initiate_parse", Proxy: proxyTag, Error: "设备验证次数过多"})
 		return Result{}, &Error{Reason: "设备验证次数过多"}
 	}
 
 	token, gd, err := parseInitiateHTML(initHTML, beginURL)
 	if err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{Step: "initiate_parse", Proxy: proxyTag, Error: err.Error()})
 		return Result{}, err
 	}
 
 	// Step 3: MypxBd (select verification channel; handle modacintro if returned).
-	st, p, err := callRPC(ctx, httpClient, origin, dpvUI, ua,
+	tStep = time.Now()
+	st, p, rawSnip, err := callRPC(ctx, httpClient, origin, dpvUI, ua,
 		gd.at, gd.fsid, gd.bl, gd.dsh,
 		"MypxBd", []any{token, gd.dsh, 0, nil, nil, 1, nil, nil, "browser"}, "initiate")
 	if err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "MypxBd", Proxy: proxyTag, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+		})
 		return Result{}, err
 	}
+	emitStep(c.OnStep, c.TaskID, StepLog{
+		Step: "MypxBd", Proxy: proxyTag, HTTPStatus: st, LatencyMs: int(time.Since(tStep).Milliseconds()),
+		Payload: formatPayload(p, rawSnip),
+	})
 	if st >= 500 || st == http.StatusTooManyRequests {
 		return Result{}, fmt.Errorf("MypxBd HTTP %d", st)
 	}
@@ -298,12 +481,20 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		return Result{}, &Error{Reason: "链接解析失败"}
 	}
 	if isSingleString(p, "modacintro") {
-		st, _, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
+		tStep = time.Now()
+		st, p, rawSnip, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
 			gd.at, gd.fsid, gd.bl, gd.dsh,
 			"MypxBd", []any{token, gd.dsh, 0, nil, 1, nil, nil, nil, "browser"}, "initiate")
 		if err != nil {
+			emitStep(c.OnStep, c.TaskID, StepLog{
+				Step: "MypxBd2", Proxy: proxyTag, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+			})
 			return Result{}, err
 		}
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "MypxBd2", Proxy: proxyTag, HTTPStatus: st, LatencyMs: int(time.Since(tStep).Milliseconds()),
+			Payload: formatPayload(p, rawSnip),
+		})
 		if st >= 500 || st == http.StatusTooManyRequests {
 			return Result{}, fmt.Errorf("MypxBd2 HTTP %d", st)
 		}
@@ -312,44 +503,77 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		}
 	}
 
-	// Step 4: yIUmVe (obtain session uuid).
-	st, p, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
+	// Step 4: yIUmVe (obtain session uuid, channel, region).
+	tStep = time.Now()
+	st, p, rawSnip, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
 		gd.at, gd.fsid, gd.bl, gd.dsh,
 		"yIUmVe", []any{nil, nil, token}, "consent")
 	if err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "yIUmVe", Proxy: proxyTag, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+		})
 		return Result{}, err
 	}
+	uuid := sliceString(p, 1)
+	channel := sliceInt(p, 4, 15)
+	region := sliceString(p, 5)
+	if region == "" {
+		region = "US"
+	}
+	yErr := ""
+	if st >= 400 || uuid == "" {
+		yErr = fmt.Sprintf("HTTP %d / missing uuid", st)
+	}
+	emitStep(c.OnStep, c.TaskID, StepLog{
+		Step: "yIUmVe", Proxy: proxyTag, HTTPStatus: st, LatencyMs: int(time.Since(tStep).Milliseconds()),
+		Payload: fmt.Sprintf("has_uuid=%v channel=%d region=%s", uuid != "", channel, region), Error: yErr,
+	})
 	if st >= 500 || st == http.StatusTooManyRequests {
 		return Result{}, fmt.Errorf("yIUmVe HTTP %d", st)
 	}
-	if st >= 400 {
-		return Result{}, &Error{Reason: "链接解析失败"}
-	}
-	uuid := sliceString(p, 1)
-	if uuid == "" {
+	if st >= 400 || uuid == "" {
 		return Result{}, &Error{Reason: "链接解析失败"}
 	}
 
 	// Step 5: browserinfo (mobile self-reported viewport/touch info).
+	tStep = time.Now()
 	if err := postBrowserInfo(ctx, httpClient, origin, dpvUI, ua, gd.at, gd.fsid, gd.bl); err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "browserinfo", Proxy: proxyTag, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+		})
 		return Result{}, err
 	}
+	emitStep(c.OnStep, c.TaskID, StepLog{
+		Step: "browserinfo", Proxy: proxyTag, HTTPStatus: http.StatusOK, LatencyMs: int(time.Since(tStep).Milliseconds()), Payload: "ok",
+	})
 
 	// Step 6: MTflnb (obtain target short code / phone number + verbatim SMS content).
-	st, p, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
+	tStep = time.Now()
+	st, p, rawSnip, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
 		gd.at, gd.fsid, gd.bl, gd.dsh,
-		"MTflnb", []any{uuid, "en", gd.dsh, "v2", "US", 15}, "consent")
+		"MTflnb", []any{uuid, "en", gd.dsh, "v2", region, channel}, "consent")
 	if err != nil {
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "MTflnb", Proxy: proxyTag, LatencyMs: int(time.Since(tStep).Milliseconds()), Error: err.Error(),
+		})
 		return Result{}, err
 	}
+	rawPhone := sliceString(p, 0)
+	content := sliceString(p, 1)
+	mErr := ""
+	if st >= 400 {
+		mErr = fmt.Sprintf("HTTP %d (%s)", st, formatPayload(p, rawSnip))
+	}
+	emitStep(c.OnStep, c.TaskID, StepLog{
+		Step: "MTflnb", Proxy: proxyTag, HTTPStatus: st, LatencyMs: int(time.Since(tStep).Milliseconds()),
+		Payload: fmt.Sprintf("phone_len=%d content_len=%d", len(strings.TrimSpace(rawPhone)), len(content)), Error: mErr,
+	})
 	if st >= 500 || st == http.StatusTooManyRequests {
 		return Result{}, fmt.Errorf("MTflnb HTTP %d", st)
 	}
 	if st >= 400 {
 		return Result{}, &Error{Reason: "链接解析失败"}
 	}
-	rawPhone := sliceString(p, 0)
-	content := sliceString(p, 1)
 
 	phone := normalizePhone(rawPhone)
 	if !rePhone.MatchString(phone) {
@@ -360,37 +584,80 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 	}
 
 	// Step 7: JjY9N (obtain checksum + polling backoff ladder for background YDtwf/wcuxue).
+	// Use a dedicated timeout (and 1 retry on transient error) so a slow earlier step cannot silently drop the session.
 	var sess *Session
-	st, p, err = callRPC(ctx, httpClient, origin, dpvUI, ua,
-		gd.at, gd.fsid, gd.bl, gd.dsh,
-		"JjY9N", []any{token}, "verify")
-	if err == nil && st < 400 {
-		if checksum := sliceString(p, 2); checksum != "" {
-			ladder := parseLadder(p)
-			sess = &Session{
-				client:     httpClient,
-				transport:  tr,
-				origin:     origin,
-				dpvUI:      dpvUI,
-				ua:         ua,
-				at:         gd.at,
-				fsid:       gd.fsid,
-				bl:         gd.bl,
-				dsh:        gd.dsh,
-				token:      token,
-				uuid:       uuid,
-				checksum:   checksum,
-				ladder:     ladder,
-				proxyLabel: MaskProxyURL(c.ProxyURL),
-			}
-			keepTransport = true
+	var sessErr string
+	for attempt := 0; attempt < 2; attempt++ {
+		tStep = time.Now()
+		jjCtx, jjCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		st, p, rawSnip, jjErr := callRPC(jjCtx, httpClient, origin, dpvUI, ua,
+			gd.at, gd.fsid, gd.bl, gd.dsh,
+			"JjY9N", []any{token}, "verify")
+		jjCancel()
+		ms := int(time.Since(tStep).Milliseconds())
+		if jjErr != nil {
+			sessErr = fmt.Sprintf("JjY9N error: %v", jjErr)
+			emitStep(c.OnStep, c.TaskID, StepLog{
+				Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, LatencyMs: ms, Error: sessErr,
+			})
+			continue
 		}
+		if st >= 500 || st == http.StatusTooManyRequests {
+			sessErr = fmt.Sprintf("JjY9N HTTP %d", st)
+			emitStep(c.OnStep, c.TaskID, StepLog{
+				Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, HTTPStatus: st, LatencyMs: ms, Error: sessErr,
+			})
+			continue
+		}
+		if st >= 400 {
+			sessErr = fmt.Sprintf("JjY9N HTTP %d (%s)", st, formatPayload(p, rawSnip))
+			emitStep(c.OnStep, c.TaskID, StepLog{
+				Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, HTTPStatus: st, LatencyMs: ms, Error: sessErr,
+			})
+			break
+		}
+		checksum := sliceString(p, 2)
+		if checksum == "" {
+			sessErr = fmt.Sprintf("JjY9N missing checksum (%s)", formatPayload(p, rawSnip))
+			emitStep(c.OnStep, c.TaskID, StepLog{
+				Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, HTTPStatus: st, LatencyMs: ms,
+				Payload: "has_checksum=false", Error: sessErr,
+			})
+			break
+		}
+		ladder := parseLadder(p)
+		emitStep(c.OnStep, c.TaskID, StepLog{
+			Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, HTTPStatus: st, LatencyMs: ms,
+			Payload: fmt.Sprintf("ladder_len=%d has_checksum=true", len(ladder)),
+		})
+		sess = &Session{
+			client:     httpClient,
+			transport:  tr,
+			origin:     origin,
+			dpvUI:      dpvUI,
+			ua:         ua,
+			at:         gd.at,
+			fsid:       gd.fsid,
+			bl:         gd.bl,
+			dsh:        gd.dsh,
+			token:      token,
+			uuid:       uuid,
+			checksum:   checksum,
+			ladder:     ladder,
+			proxyLabel: maskedProxy,
+			taskID:     c.TaskID,
+			onStep:     c.OnStep,
+		}
+		sessErr = ""
+		keepTransport = true
+		break
 	}
 
 	return Result{
-		Phone:   phone,
-		Content: content,
-		Session: sess,
+		Phone:        phone,
+		Content:      content,
+		Session:      sess,
+		SessionError: sessErr,
 	}, nil
 }
 
@@ -560,19 +827,19 @@ func extractWIZGlobalData(html string) (map[string]any, error) {
 	return gd, nil
 }
 
-func callRPC(ctx context.Context, client *http.Client, origin, dpvUI, ua, at, fsid, bl, dsh, rpc string, inner []any, source string) (int, any, error) {
-	innerBytes, err := json.Marshal(inner)
+func callRPC(ctx context.Context, client *http.Client, origin, dpvUI, ua, at, fsid, bl, dsh, rpc string, inner []any, source string) (int, any, string, error) {
+	innerBytes, err := marshalCompact(inner)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	tag := "1"
 	if rpc == "MypxBd" || rpc == "MTflnb" || rpc == "YDtwf" {
 		tag = "generic"
 	}
 	// f.req MUST be 3-layer nested: [[[rpc, innerJSON, null, tag]]] (短信方案.md §4 Rule 1).
-	freqBytes, err := json.Marshal([][][]any{{{rpc, string(innerBytes), nil, tag}}})
+	freqBytes, err := marshalCompact([][][]any{{{rpc, string(innerBytes), nil, tag}}})
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 
 	reqID := 100000 + rand.IntN(900000)
@@ -587,10 +854,12 @@ func callRPC(ctx context.Context, client *http.Client, origin, dpvUI, ua, at, fs
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
-	dshHeader, _ := json.Marshal([]string{dsh})
+	dshHeader, _ := marshalCompact([]string{dsh})
 	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Referer", origin+"/")
@@ -602,16 +871,49 @@ func callRPC(ctx context.Context, client *http.Client, origin, dpvUI, ua, at, fs
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
-		return resp.StatusCode, nil, err
+		return resp.StatusCode, nil, "", err
 	}
-	payload := parseRPCResponse(string(bodyBytes), rpc)
-	return resp.StatusCode, payload, nil
+	bodyText := string(bodyBytes)
+	payload := parseRPCResponse(bodyText, rpc)
+	return resp.StatusCode, payload, compactSnippet(bodyText, 120), nil
+}
+
+func marshalCompact(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+func compactSnippet(s string, max int) string {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), ")]}'"))
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > max {
+		return s[:max] + "…"
+	}
+	return s
+}
+
+func formatPayload(payload any, rawSnippet string) string {
+	if payload != nil {
+		if b, err := marshalCompact(payload); err == nil {
+			s := string(b)
+			if len(s) > 120 {
+				return s[:120] + "…"
+			}
+			return s
+		}
+	}
+	return rawSnippet
 }
 
 func postBrowserInfo(ctx context.Context, client *http.Client, origin, dpvUI, ua, at, fsid, bl string) error {
@@ -652,17 +954,18 @@ func postBrowserInfo(ctx context.Context, client *http.Client, origin, dpvUI, ua
 func parseRPCResponse(text, wantRPC string) any {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, `[["wrb.fr"`) {
+		if !strings.HasPrefix(line, "[") || !strings.Contains(line, `"wrb.fr"`) {
 			continue
 		}
-		var rows [][]any
+		var rows []any
 		dec := json.NewDecoder(bytes.NewBufferString(line))
 		dec.UseNumber()
 		if err := dec.Decode(&rows); err != nil {
 			continue
 		}
-		for _, row := range rows {
-			if len(row) < 3 {
+		for _, item := range rows {
+			row, ok := item.([]any)
+			if !ok || len(row) < 3 {
 				continue
 			}
 			kind, _ := row[0].(string)
@@ -679,6 +982,17 @@ func parseRPCResponse(text, wantRPC string) any {
 		}
 	}
 	return nil
+}
+
+func sliceInt(v any, idx int, fallback int) int {
+	arr, ok := v.([]any)
+	if !ok || idx < 0 || idx >= len(arr) {
+		return fallback
+	}
+	if n, ok := toInt(arr[idx]); ok && n > 0 {
+		return n
+	}
+	return fallback
 }
 
 func normalizePhone(s string) string {

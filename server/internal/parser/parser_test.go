@@ -166,7 +166,14 @@ AF_initDataCallback({key: 'ds:0', hash: '1', data:[%q], sideChannel: {}});
 	}))
 	defer srv.Close()
 
-	client := &Client{AccountsOrigin: srv.URL}
+	var steps []string
+	client := &Client{
+		AccountsOrigin: srv.URL,
+		TaskID:         99,
+		OnStep: func(l StepLog) {
+			steps = append(steps, l.Step)
+		},
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -190,18 +197,25 @@ AF_initDataCallback({key: 'ds:0', hash: '1', data:[%q], sideChannel: {}});
 		t.Errorf("browserinfo calls = %d, want 1", browserHits.Load())
 	}
 
-	status, _, err := res.Session.WaitAndComplete(ctx, nil)
-	if err != nil {
-		t.Fatalf("WaitAndComplete error: %v", err)
+	rep := res.Session.WaitAndComplete(ctx, nil, nil)
+	if rep.WcuxueError != "" {
+		t.Fatalf("WaitAndComplete wcuxue error: %v", rep.WcuxueError)
 	}
-	if status != VerifyOK {
-		t.Errorf("verify status = %q, want %q", status, VerifyOK)
+	if rep.Status != VerifyOK {
+		t.Errorf("verify status = %q, want %q", rep.Status, VerifyOK)
+	}
+	if rep.Polls != 2 {
+		t.Errorf("report polls = %d, want 2", rep.Polls)
 	}
 	if ydtwfCount.Load() != 2 {
 		t.Errorf("YDtwf calls = %d, want 2", ydtwfCount.Load())
 	}
 	if wcuxueHits.Load() != 1 {
 		t.Errorf("wcuxue calls = %d, want 1", wcuxueHits.Load())
+	}
+	wantSteps := []string{"shorturl", "begin", "MypxBd", "MypxBd2", "yIUmVe", "browserinfo", "MTflnb", "JjY9N", "YDtwf", "YDtwf", "wcuxue"}
+	if strings.Join(steps, ",") != strings.Join(wantSteps, ",") {
+		t.Errorf("captured steps = %v, want %v", steps, wantSteps)
 	}
 }
 
@@ -408,12 +422,9 @@ func TestWaitAndCompleteSessionInvalid(t *testing.T) {
 				checksum:  "chk",
 				ladder:    []int{10},
 			}
-			status, _, err := sess.WaitAndComplete(context.Background(), nil)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if status != VerifyInvalid {
-				t.Errorf("status = %q, want %q", status, VerifyInvalid)
+			rep := sess.WaitAndComplete(context.Background(), nil, nil)
+			if rep.Status != VerifyInvalid {
+				t.Errorf("status = %q, want %q", rep.Status, VerifyInvalid)
 			}
 		})
 	}
@@ -566,9 +577,9 @@ func TestParseFullChainViaHTTPProxy(t *testing.T) {
 	if res.Phone != "96831" || !strings.Contains(res.Content, "PROXY123456") {
 		t.Fatalf("unexpected parse result: %+v", res)
 	}
-	st, _, err := res.Session.WaitAndComplete(ctx, nil)
-	if err != nil || st != VerifyOK {
-		t.Fatalf("WaitAndComplete via HTTP proxy failed: status=%q err=%v", st, err)
+	rep := res.Session.WaitAndComplete(ctx, nil, nil)
+	if rep.WcuxueError != "" || rep.Status != VerifyOK {
+		t.Fatalf("WaitAndComplete via HTTP proxy failed: %+v", rep)
 	}
 
 	// Every single request across all 9 steps (2 shorturl + 2 begin/initiate + 5 RPC/browserinfo + 2 YDtwf + 1 wcuxue = 12) must traverse the proxy.
@@ -618,9 +629,9 @@ func TestParseFullChainViaSOCKS5Proxy(t *testing.T) {
 	if res.Phone != "96831" || !strings.Contains(res.Content, "PROXY123456") {
 		t.Fatalf("unexpected parse result: %+v", res)
 	}
-	st, _, err := res.Session.WaitAndComplete(ctx, nil)
-	if err != nil || st != VerifyOK {
-		t.Fatalf("WaitAndComplete via SOCKS5 proxy failed: status=%q err=%v", st, err)
+	rep := res.Session.WaitAndComplete(ctx, nil, nil)
+	if rep.WcuxueError != "" || rep.Status != VerifyOK {
+		t.Fatalf("WaitAndComplete via SOCKS5 proxy failed: %+v", rep)
 	}
 	if socksDials.Load() == 0 {
 		t.Fatalf("expected SOCKS5 proxy to dial connections, got 0")
@@ -788,5 +799,17 @@ func TestProxyConnectivityProbe(t *testing.T) {
 	res = testProxyTarget(context.Background(), socksURL, "http://mock.google.test:8080/robots.txt")
 	if !res.OK || res.StatusCode != http.StatusOK || dials.Load() == 0 {
 		t.Fatalf("expected SOCKS5 probe OK, got: %+v (dials=%d)", res, dials.Load())
+	}
+}
+
+func TestParseRPCResponseNonLeadingWrb(t *testing.T) {
+	body := ")]}'\n\n80\n[[\"di\",32],[\"wrb.fr\",\"YDtwf\",\"[2]\",null,null,null,\"generic\"]]\n"
+	p := parseRPCResponse(body, "YDtwf")
+	arr, ok := p.([]any)
+	if !ok || len(arr) != 1 {
+		t.Fatalf("unexpected parsed payload: %#v", p)
+	}
+	if n, ok := toInt(arr[0]); !ok || n != 2 {
+		t.Fatalf("got %v, want 2", arr[0])
 	}
 }

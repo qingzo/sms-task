@@ -147,6 +147,20 @@ export interface AuditLog {
   created_at: string
 }
 
+export interface ParserLog {
+  id: number
+  task_id: number
+  task_no?: string
+  step: string
+  attempt: number
+  proxy: string
+  http_status: number
+  latency_ms: number
+  payload: string
+  error: string
+  created_at: string
+}
+
 export interface Dashboard {
   stats: {
     today_tasks: number

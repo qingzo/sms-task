@@ -212,6 +212,20 @@ type AuditLog struct {
 	CreatedAt  time.Time        `json:"created_at"`
 }
 
+type ParserLog struct {
+	ID         int64     `json:"id"`
+	TaskID     int64     `json:"task_id"`
+	TaskNo     string    `json:"task_no,omitempty"`
+	Step       string    `json:"step"`
+	Attempt    int       `json:"attempt"`
+	Proxy      string    `json:"proxy"`
+	HTTPStatus int       `json:"http_status"`
+	LatencyMs  int       `json:"latency_ms"`
+	Payload    string    `json:"payload"`
+	Error      string    `json:"error"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 // ---------- Dashboard ----------
 
 type DashboardStats struct {

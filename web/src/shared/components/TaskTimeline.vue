@@ -30,19 +30,43 @@ function describe(e: TaskEvent): { title: string; note: string; tone: Tone } {
   const elapsed = typeof e.detail?.elapsed_s === 'number' ? `，耗时 ${e.detail.elapsed_s} 秒` : ''
   const loc = where(e)
 
+  const polls = typeof e.detail?.polls === 'number' ? e.detail.polls : 0
+  const errCount = typeof e.detail?.errors === 'number' ? e.detail.errors : 0
+  const lastHttp = typeof e.detail?.last_http === 'number' ? e.detail.last_http : 0
+  const lastPayload = typeof e.detail?.last_payload === 'string' ? e.detail.last_payload : ''
+  const lastErr = typeof e.detail?.last_error === 'string' ? e.detail.last_error : ''
+  const pollMeta = [
+    polls ? `轮询 ${polls} 次` : '',
+    errCount ? `异常 ${errCount} 次` : '',
+    lastHttp ? `最后响应 HTTP ${lastHttp}${lastPayload ? ` ${lastPayload}` : ''}` : '',
+    lastErr ? `错误：${lastErr}` : '',
+  ].filter(Boolean).join(' · ')
+
+  if (verify === 'init_failed') {
+    return { title: 'Google 验证监控未启动', note: err || 'JjY9N 未返回有效会话', tone: 'warn' }
+  }
   if (verify === 'ok') {
     const wcErr = typeof e.detail?.wcuxue_error === 'string' ? e.detail.wcuxue_error : ''
+    const base = wcErr ? `短信已到达，wcuxue 收尾异常（${wcErr}）` : `已调用 wcuxue 收尾${elapsed}`
     return {
       title: 'Google 验证已确认',
-      note: wcErr ? `短信已到达，收尾异常（${wcErr}）` : `已调用 wcuxue 收尾${elapsed}`,
+      note: [base, polls ? `轮询 ${polls} 次` : ''].filter(Boolean).join(' · '),
       tone: 'ok',
     }
   }
   if (verify === 'invalid') {
-    return { title: 'Google 验证会话失效', note: `对方返回回退态${elapsed}`, tone: 'warn' }
+    return {
+      title: 'Google 验证会话失效',
+      note: [`对方返回回退态或会话失效${elapsed}`, pollMeta].filter(Boolean).join(' · '),
+      tone: 'warn',
+    }
   }
   if (verify === 'timeout') {
-    return { title: 'Google 验证轮询超时', note: '超过 10 分钟未收到到达确认', tone: 'warn' }
+    return {
+      title: 'Google 验证轮询超时',
+      note: [pollMeta || '超时未收到到达确认'].join(' · '),
+      tone: 'warn',
+    }
   }
 
   switch (e.to_status) {

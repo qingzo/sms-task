@@ -15,11 +15,11 @@ import (
 )
 
 const (
-	parseConcurrency    = 8
-	parseTimeout        = 25 * time.Second
-	parseRetryCooldown  = 5 * time.Second
-	pendingTimeout      = 10 * time.Minute
-	verifyTimeout       = 10 * time.Minute
+	parseConcurrency   = 8
+	parseTimeout       = 30 * time.Second
+	parseRetryCooldown = 5 * time.Second
+	pendingTimeout     = 10 * time.Minute
+	verifyTimeout      = 15 * time.Minute
 )
 
 type Scheduler struct {
@@ -158,6 +158,11 @@ func (s *Scheduler) dailyReset(ctx context.Context) {
 	if err := s.Store.PutSettings(ctx, map[string]int{"last_daily_reset": today}, 0); err != nil {
 		slog.Error("daily reset: save marker", "err", err)
 	}
+	if pruned, err := s.Store.PruneParserLogs(ctx, time.Now().AddDate(0, 0, -30)); err != nil {
+		slog.Error("daily reset: prune parser logs", "err", err)
+	} else if pruned > 0 {
+		slog.Info("pruned old parser logs", "count", pruned)
+	}
 	slog.Info("daily sent reset", "sims", n, "day", today)
 }
 
@@ -234,8 +239,25 @@ func (s *Scheduler) parsePending(ctx context.Context) {
 
 func (s *Scheduler) parseOne(ctx context.Context, t model.Task) {
 	proxyURL := s.proxyPicker.Pick(s.Cfg.Get().ParserProxies)
+	onStep := func(l parser.StepLog) {
+		logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		if err := s.Store.InsertParserLog(logCtx, &model.ParserLog{
+			TaskID:     t.ID,
+			Step:       l.Step,
+			Attempt:    l.Attempt,
+			Proxy:      l.Proxy,
+			HTTPStatus: l.HTTPStatus,
+			LatencyMs:  l.LatencyMs,
+			Payload:    l.Payload,
+			Error:      l.Error,
+		}); err != nil {
+			slog.Warn("insert parser log failed", "task", t.ID, "step", l.Step, "err", err)
+		}
+	}
 	parseCtx, cancel := context.WithTimeout(ctx, parseTimeout)
-	res, err := parser.ParseWithProxy(parseCtx, t.SourceURL, proxyURL)
+	client := &parser.Client{ProxyURL: proxyURL, TaskID: t.ID, OnStep: onStep}
+	res, err := client.Parse(parseCtx, t.SourceURL)
 	cancel()
 
 	if err != nil {
@@ -303,11 +325,16 @@ func (s *Scheduler) parseOne(ctx context.Context, t model.Task) {
 		slog.Error("parse ok: commit", "task", t.ID, "err", txErr)
 		return
 	}
-	slog.Info("task parsed and queued", "task", t.ID, "has_session", res.Session != nil)
+	slog.Info("task parsed and queued", "task", t.ID, "has_session", res.Session != nil, "session_err", res.SessionError)
 	s.Dispatcher.Wake()
 
 	if res.Session != nil {
 		go s.watchVerification(ctx, t.ID, res.Session)
+	} else if res.SessionError != "" {
+		s.recordVerifyEvent(ctx, t.ID, map[string]any{
+			"verify": "init_failed",
+			"error":  res.SessionError,
+		})
 	}
 }
 
@@ -317,6 +344,8 @@ func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, ses
 	vctx, cancel := context.WithTimeout(rootCtx, verifyTimeout)
 	defer cancel()
 
+	slog.Info("verification poll started", "task", taskID, "proxy", sess.ProxyLabel())
+
 	shouldStop := func(c context.Context) bool {
 		t, err := s.Store.GetTaskByID(c, taskID)
 		if err != nil {
@@ -325,13 +354,52 @@ func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, ses
 		return t.Status == model.TaskCancelled || t.Status == model.TaskFailed || t.Status == model.TaskExpired
 	}
 
-	status, elapsed, finErr := sess.WaitAndComplete(vctx, shouldStop)
-	if status == parser.VerifyAborted {
-		slog.Info("verification poll aborted", "task", taskID)
+	rep := sess.WaitAndComplete(vctx, shouldStop, nil)
+	if rep.Status == parser.VerifyAborted {
+		slog.Info("verification poll aborted", "task", taskID, "polls", rep.Polls)
 		return
 	}
 
-	// Use a short fresh context for recording the audit event if rootCtx is still alive.
+	detail := map[string]any{
+		"verify":    string(rep.Status),
+		"elapsed_s": math.Round(rep.Elapsed.Seconds()*10) / 10,
+		"polls":     rep.Polls,
+	}
+	if rep.Errors > 0 {
+		detail["errors"] = rep.Errors
+	}
+	if rep.LastHTTP > 0 {
+		detail["last_http"] = rep.LastHTTP
+	}
+	if rep.LastPayload != "" {
+		detail["last_payload"] = rep.LastPayload
+	}
+	if rep.LastError != "" {
+		detail["last_error"] = rep.LastError
+	}
+	if rep.WcuxueStatus > 0 {
+		detail["wcuxue_http"] = rep.WcuxueStatus
+	}
+	if rep.WcuxueError != "" {
+		detail["wcuxue_error"] = rep.WcuxueError
+	}
+
+	s.recordVerifyEvent(rootCtx, taskID, detail)
+	slog.Info("verification poll finished",
+		"task", taskID,
+		"status", rep.Status,
+		"polls", rep.Polls,
+		"errors", rep.Errors,
+		"last_http", rep.LastHTTP,
+		"last_payload", rep.LastPayload,
+		"last_error", rep.LastError,
+		"wcuxue_http", rep.WcuxueStatus,
+		"wcuxue_error", rep.WcuxueError,
+		"elapsed_s", detail["elapsed_s"],
+	)
+}
+
+func (s *Scheduler) recordVerifyEvent(rootCtx context.Context, taskID int64, detail map[string]any) {
 	if rootCtx.Err() != nil {
 		return
 	}
@@ -343,14 +411,6 @@ func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, ses
 		slog.Error("verify record: get task", "task", taskID, "err", err)
 		return
 	}
-	detail := map[string]any{
-		"verify":    string(status),
-		"elapsed_s": math.Round(elapsed.Seconds()*10) / 10,
-	}
-	if finErr != nil {
-		detail["wcuxue_error"] = finErr.Error()
-	}
-
 	tx, err := s.Store.BeginTx(recCtx)
 	if err != nil {
 		slog.Error("verify record: begin tx", "task", taskID, "err", err)
@@ -362,9 +422,7 @@ func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, ses
 	})
 	if err := tx.Commit(recCtx); err != nil {
 		slog.Error("verify record: commit", "task", taskID, "err", err)
-		return
 	}
-	slog.Info("verification poll finished", "task", taskID, "status", status, "elapsed_s", detail["elapsed_s"])
 }
 
 // failStalePending fails pending tasks that exceeded pendingTimeout and refunds their credit.

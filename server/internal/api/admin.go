@@ -566,6 +566,26 @@ func (h *AdminHandler) ListDeviceEvents(c *gin.Context) {
 	c.JSON(http.StatusOK, OK(result))
 }
 
+func (h *AdminHandler) GetTaskParserLogs(c *gin.Context) {
+	taskID, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	logs, err := h.Store.ListTaskParserLogs(c, taskID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, Err("查询失败"))
+		return
+	}
+	c.JSON(http.StatusOK, OK(logs))
+}
+
+func (h *AdminHandler) ListParserLogs(c *gin.Context) {
+	onlyErr := c.Query("only_error") == "1" || c.Query("only_error") == "true"
+	result, err := h.Store.ListParserLogs(c, parsePage(c), strings.TrimSpace(c.Query("step")), strings.TrimSpace(c.Query("search")), onlyErr)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, Err("查询失败"))
+		return
+	}
+	c.JSON(http.StatusOK, OK(result))
+}
+
 func (h *AdminHandler) ChangePassword(c *gin.Context) {
 	var req struct {
 		Old string `json:"old_password"`

@@ -41,6 +41,7 @@ func SetupRouter(admin *AdminHandler, client *ClientHandler, device *DeviceHandl
 		// Tasks
 		aAuth.GET("/tasks", admin.ListTasks)
 		aAuth.GET("/tasks/:id", admin.GetTask)
+		aAuth.GET("/tasks/:id/parser-logs", admin.GetTaskParserLogs)
 		aAuth.POST("/tasks/:id/cancel", admin.CancelTask)
 		aAuth.POST("/tasks/:id/retry", admin.RetryTask)
 
@@ -66,6 +67,7 @@ func SetupRouter(admin *AdminHandler, client *ClientHandler, device *DeviceHandl
 		// Logs
 		aAuth.GET("/logs", admin.ListLogs)
 		aAuth.GET("/device-events", admin.ListDeviceEvents)
+		aAuth.GET("/parser-logs", admin.ListParserLogs)
 	}
 
 	// ── Device API ──
