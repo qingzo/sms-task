@@ -55,8 +55,8 @@ const actions: Record<string, string> = {
 }
 
 const settingNames: Record<string, string> = {
-  task_expire_minutes: '任务有效期', ack_timeout_seconds: '接单确认超时', max_retry: '失败重试次数',
-  sim_daily_limit: '每日上限', sim_total_limit: '总上限', send_interval_seconds: '发送间隔',
+  task_expire_minutes: '任务有效期', ack_timeout_seconds: '接单确认超时', verify_timeout_seconds: '验证等待超时',
+  max_retry: '失败重试次数', sim_daily_limit: '每日上限', sim_total_limit: '总上限', send_interval_seconds: '发送间隔',
   fuse_threshold: '熔断阈值', fuse_duration_minutes: '熔断时长', heartbeat_timeout_seconds: '心跳超时',
 }
 

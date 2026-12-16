@@ -93,6 +93,7 @@ func main() {
 		Dispatcher: dispatcher,
 		Cfg:        appCfg,
 	}
+	taskSvc.OnVerifying = sched.NotifyVerifying
 	sched.Start(schedCtx)
 
 	// ── Start server ──

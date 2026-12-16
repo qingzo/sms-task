@@ -583,11 +583,19 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		return Result{}, &Error{Reason: "未找到短信内容"}
 	}
 
-	// Step 7: JjY9N (obtain checksum + polling backoff ladder for background YDtwf/wcuxue).
-	// Use a dedicated timeout (and 1 retry on transient error) so a slow earlier step cannot silently drop the session.
+	// Step 7: JjY9N (obtain checksum + polling backoff ladder for YDtwf/wcuxue).
+	// Mandatory: if we cannot establish a verification session, fail instead of wasting an SMS send.
 	var sess *Session
 	var sessErr string
-	for attempt := 0; attempt < 2; attempt++ {
+	var jjPermanent bool
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return Result{}, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
 		tStep = time.Now()
 		jjCtx, jjCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		st, p, rawSnip, jjErr := callRPC(jjCtx, httpClient, origin, dpvUI, ua,
@@ -611,6 +619,7 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		}
 		if st >= 400 {
 			sessErr = fmt.Sprintf("JjY9N HTTP %d (%s)", st, formatPayload(p, rawSnip))
+			jjPermanent = true
 			emitStep(c.OnStep, c.TaskID, StepLog{
 				Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, HTTPStatus: st, LatencyMs: ms, Error: sessErr,
 			})
@@ -619,6 +628,7 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		checksum := sliceString(p, 2)
 		if checksum == "" {
 			sessErr = fmt.Sprintf("JjY9N missing checksum (%s)", formatPayload(p, rawSnip))
+			jjPermanent = true
 			emitStep(c.OnStep, c.TaskID, StepLog{
 				Step: "JjY9N", Attempt: attempt + 1, Proxy: proxyTag, HTTPStatus: st, LatencyMs: ms,
 				Payload: "has_checksum=false", Error: sessErr,
@@ -651,6 +661,12 @@ func (c *Client) Parse(ctx context.Context, rawURL string) (Result, error) {
 		sessErr = ""
 		keepTransport = true
 		break
+	}
+	if sess == nil {
+		if jjPermanent {
+			return Result{}, &Error{Reason: "获取验证会话失败"}
+		}
+		return Result{}, fmt.Errorf("%s", sessErr)
 	}
 
 	return Result{

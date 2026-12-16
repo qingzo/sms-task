@@ -18,6 +18,8 @@ type TaskService struct {
 	Cfg   *AppConfig
 	// Wake, when set, starts a dispatch round right away after a task goes back in the queue.
 	Wake func()
+	// OnVerifying, when set, wakes the verification watcher immediately after a device sends the SMS.
+	OnVerifying func(taskID int64)
 }
 
 func (ts *TaskService) wake() {
@@ -118,15 +120,12 @@ func (ts *TaskService) HandleResult(ctx context.Context, deviceID, taskID int64,
 	}
 
 	if success {
-		ok, err := ts.Store.FinishTask(ctx, tx, taskID, model.TaskSending, model.TaskSuccess, "")
+		ok, err := ts.Store.TransitionTask(ctx, tx, taskID, model.TaskSending, model.TaskVerifying)
 		if err != nil || !ok {
 			return err
 		}
-		if err := ts.Store.SettleOne(ctx, tx, task.CardID, taskID); err != nil {
-			return fmt.Errorf("settle: %w", err)
-		}
 		_ = ts.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{TaskID: taskID, FromStatus: model.TaskSending,
-			ToStatus: model.TaskSuccess, ActorType: "device", ActorID: &deviceID, SimID: task.SimID, DeviceID: task.DeviceID})
+			ToStatus: model.TaskVerifying, ActorType: "device", ActorID: &deviceID, SimID: task.SimID, DeviceID: task.DeviceID})
 	} else if task.Attempt < task.MaxRetry {
 		ok, err := ts.Store.RetryTask(ctx, tx, taskID, time.Now().Add(cfg.TaskExpire()), errMsg)
 		if err != nil || !ok {
@@ -161,7 +160,11 @@ func (ts *TaskService) HandleResult(ctx context.Context, deviceID, taskID int64,
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	if !success {
+	if success {
+		if ts.OnVerifying != nil {
+			ts.OnVerifying(taskID)
+		}
+	} else {
 		ts.wake() // a retry is queued; hand it to another card now
 	}
 	return nil

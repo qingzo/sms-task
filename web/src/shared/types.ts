@@ -36,7 +36,7 @@ export interface LedgerEntry {
   created_at: string
 }
 
-export type TaskStatus = 'pending' | 'queued' | 'assigned' | 'sending' | 'success' | 'failed' | 'expired' | 'cancelled'
+export type TaskStatus = 'pending' | 'queued' | 'assigned' | 'sending' | 'verifying' | 'success' | 'failed' | 'expired' | 'cancelled'
 
 export interface Task {
   id: number
@@ -126,6 +126,7 @@ export interface Enrollment {
 export interface Settings {
   task_expire_minutes: number
   ack_timeout_seconds: number
+  verify_timeout_seconds: number
   max_retry: number
   sim_daily_limit: number
   sim_total_limit: number

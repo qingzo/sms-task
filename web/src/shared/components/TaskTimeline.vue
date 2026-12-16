@@ -48,24 +48,35 @@ function describe(e: TaskEvent): { title: string; note: string; tone: Tone } {
   if (verify === 'ok') {
     const wcErr = typeof e.detail?.wcuxue_error === 'string' ? e.detail.wcuxue_error : ''
     const base = wcErr ? `短信已到达，wcuxue 收尾异常（${wcErr}）` : `已调用 wcuxue 收尾${elapsed}`
+    const settled = e.to_status === 'success' ? '扣除 1 次' : ''
     return {
       title: 'Google 验证已确认',
-      note: [base, polls ? `轮询 ${polls} 次` : ''].filter(Boolean).join(' · '),
+      note: [loc, base, polls ? `轮询 ${polls} 次` : '', settled].filter(Boolean).join(' · '),
       tone: 'ok',
     }
   }
+  if (verify === 'wcuxue_failed') {
+    const wcErr = typeof e.detail?.wcuxue_error === 'string' ? e.detail.wcuxue_error : ''
+    return {
+      title: 'Google 验证收尾失败',
+      note: [loc, wcErr || err, '次数已退回'].filter(Boolean).join(' · '),
+      tone: 'bad',
+    }
+  }
   if (verify === 'invalid') {
+    const refunded = e.to_status === 'failed' ? '次数已退回' : ''
     return {
       title: 'Google 验证会话失效',
-      note: [`对方返回回退态或会话失效${elapsed}`, pollMeta].filter(Boolean).join(' · '),
-      tone: 'warn',
+      note: [loc, `对方返回回退态或会话失效${elapsed}`, pollMeta, refunded].filter(Boolean).join(' · '),
+      tone: e.to_status === 'failed' ? 'bad' : 'warn',
     }
   }
   if (verify === 'timeout') {
+    const refunded = e.to_status === 'failed' ? '次数已退回' : ''
     return {
       title: 'Google 验证轮询超时',
-      note: [pollMeta || '超时未收到到达确认'].join(' · '),
-      tone: 'warn',
+      note: [loc, pollMeta || '超时未收到到达确认', refunded].filter(Boolean).join(' · '),
+      tone: e.to_status === 'failed' ? 'bad' : 'warn',
     }
   }
 
@@ -90,11 +101,16 @@ function describe(e: TaskEvent): { title: string; note: string; tone: Tone } {
       return { title: '已派发', note: loc, tone: 'doing' }
     case 'sending':
       return { title: '设备已接单，发送中', note: loc, tone: 'doing' }
+    case 'verifying':
+      return { title: '短信已发出，等待 Google 验证', note: [loc, '等待对方确认到达'].filter(Boolean).join(' · '), tone: 'doing' }
     case 'success':
       return { title: '发送成功', note: [loc, '扣除 1 次'].filter(Boolean).join(' · '), tone: 'ok' }
     case 'failed':
       if (e.from_status === 'pending') {
         return { title: '链接解析失败', note: [err, '次数已退回'].filter(Boolean).join(' · '), tone: 'bad' }
+      }
+      if (e.from_status === 'verifying') {
+        return { title: 'Google 验证失败', note: [loc, err, '次数已退回'].filter(Boolean).join(' · '), tone: 'bad' }
       }
       return { title: '发送失败', note: [loc, err, '次数已退回'].filter(Boolean).join(' · '), tone: 'bad' }
     case 'expired':

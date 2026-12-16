@@ -14,6 +14,7 @@ import (
 type Values struct {
 	TaskExpireMinutes       int
 	AckTimeoutSeconds       int
+	VerifyTimeoutSeconds    int
 	MaxRetry                int
 	SimDailyLimit           int
 	SimTotalLimit           int
@@ -26,6 +27,9 @@ type Values struct {
 
 func (v Values) TaskExpire() time.Duration { return time.Duration(v.TaskExpireMinutes) * time.Minute }
 func (v Values) AckTimeout() time.Duration { return time.Duration(v.AckTimeoutSeconds) * time.Second }
+func (v Values) VerifyTimeout() time.Duration {
+	return time.Duration(v.VerifyTimeoutSeconds) * time.Second
+}
 func (v Values) SendInterval() time.Duration {
 	return time.Duration(v.SendIntervalSeconds) * time.Second
 }
@@ -49,6 +53,7 @@ func NewAppConfig(d config.Defaults, defaultProxies ...string) *AppConfig {
 	c.v.Store(&Values{
 		TaskExpireMinutes:       d.TaskExpireMinutes,
 		AckTimeoutSeconds:       d.AckTimeoutSeconds,
+		VerifyTimeoutSeconds:    d.VerifyTimeoutSeconds,
 		MaxRetry:                d.MaxRetry,
 		SimDailyLimit:           d.SimDailyLimit,
 		SimTotalLimit:           d.SimTotalLimit,
@@ -69,6 +74,7 @@ func (c *AppConfig) Apply(m map[string]int) {
 	fields := map[string]*int{
 		"task_expire_minutes":       &next.TaskExpireMinutes,
 		"ack_timeout_seconds":       &next.AckTimeoutSeconds,
+		"verify_timeout_seconds":    &next.VerifyTimeoutSeconds,
 		"max_retry":                 &next.MaxRetry,
 		"sim_daily_limit":           &next.SimDailyLimit,
 		"sim_total_limit":           &next.SimTotalLimit,

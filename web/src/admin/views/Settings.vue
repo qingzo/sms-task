@@ -13,6 +13,7 @@ const groups: { title: string; items: Item[] }[] = [
     items: [
       { key: 'task_expire_minutes', label: '任务有效期', unit: '分钟', min: 1, max: 1440, hint: '排队超过这个时间仍没有设备接单，任务过期并退回次数' },
       { key: 'ack_timeout_seconds', label: '接单确认超时', unit: '秒', min: 5, max: 600, hint: '派发后设备在这个时间内没有确认，任务改派给其他卡' },
+      { key: 'verify_timeout_seconds', label: '验证等待超时', unit: '秒', min: 30, max: 1800, hint: '短信发出后等待 Google 确认到达的最长时间，超时未确认则判失败并退回次数' },
       { key: 'max_retry', label: '失败重试次数', unit: '次', min: 0, max: 10, hint: '发送失败后自动换卡重试，用完后才算最终失败' },
     ],
   },

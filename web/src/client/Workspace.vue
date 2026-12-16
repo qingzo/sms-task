@@ -133,7 +133,7 @@ const codeShort = computed(() => (card.value ? `${card.value.code.slice(0, 4)}-�
           <button class="btn primary lg block" :disabled="busy || !lines.length || !!composeError" @click="submit">
             <Icon name="send" :size="16" />{{ busy ? '提交中…' : lines.length ? `提交 ${lines.length} 条` : '提交任务' }}
           </button>
-          <small class="cost"><Icon name="clock" :size="12" /> 每条消耗 1 次，发送失败或过期自动退回</small>
+          <small class="cost"><Icon name="clock" :size="12" /> 每条消耗 1 次，发送或验证失败自动退回</small>
         </section>
 
         <!-- feed -->

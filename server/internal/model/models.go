@@ -58,6 +58,7 @@ const (
 	TaskQueued    = "queued"
 	TaskAssigned  = "assigned"
 	TaskSending   = "sending"
+	TaskVerifying = "verifying"
 	TaskSuccess   = "success"
 	TaskFailed    = "failed"
 	TaskExpired   = "expired"
@@ -66,7 +67,7 @@ const (
 
 var taskStatusLabels = map[string]string{
 	TaskPending: "待解析", TaskQueued: "排队中", TaskAssigned: "已派发", TaskSending: "发送中",
-	TaskSuccess: "成功", TaskFailed: "失败", TaskExpired: "已过期", TaskCancelled: "已取消",
+	TaskVerifying: "验证中", TaskSuccess: "成功", TaskFailed: "失败", TaskExpired: "已过期", TaskCancelled: "已取消",
 }
 
 func TaskStatusLabel(s string) string {

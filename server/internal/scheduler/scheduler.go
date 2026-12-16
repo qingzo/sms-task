@@ -19,7 +19,6 @@ const (
 	parseTimeout       = 30 * time.Second
 	parseRetryCooldown = 5 * time.Second
 	pendingTimeout     = 10 * time.Minute
-	verifyTimeout      = 15 * time.Minute
 )
 
 type Scheduler struct {
@@ -29,8 +28,20 @@ type Scheduler struct {
 
 	parsing     sync.Map // taskID -> struct{}
 	retryAfter  sync.Map // taskID -> time.Time (cooldown after transient parse error)
+	verifying   sync.Map // taskID -> chan struct{} (active verification watchers)
 	parseSem    chan struct{}
 	proxyPicker parser.ProxyPicker
+}
+
+// NotifyVerifying wakes the active verification watcher for taskID once the phone finishes sending SMS.
+func (s *Scheduler) NotifyVerifying(taskID int64) {
+	if v, ok := s.verifying.Load(taskID); ok {
+		ch := v.(chan struct{})
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // Start launches all background loops. Call with a cancellable context.
@@ -65,6 +76,7 @@ func (s *Scheduler) housekeeping(ctx context.Context) {
 	s.expireTasks(ctx)
 	s.expireLeases(ctx)
 	s.failStaleSending(ctx)
+	s.failStaleVerifying(ctx)
 	if n, err := s.Store.RecoverFusedSims(ctx); err != nil {
 		slog.Error("recover fused sims", "err", err)
 	} else if n > 0 {
@@ -325,33 +337,62 @@ func (s *Scheduler) parseOne(ctx context.Context, t model.Task) {
 		slog.Error("parse ok: commit", "task", t.ID, "err", txErr)
 		return
 	}
-	slog.Info("task parsed and queued", "task", t.ID, "has_session", res.Session != nil, "session_err", res.SessionError)
+	slog.Info("task parsed and queued", "task", t.ID, "has_session", res.Session != nil)
 	s.Dispatcher.Wake()
 
 	if res.Session != nil {
 		go s.watchVerification(ctx, t.ID, res.Session)
-	} else if res.SessionError != "" {
-		s.recordVerifyEvent(ctx, t.ID, map[string]any{
-			"verify": "init_failed",
-			"error":  res.SessionError,
-		})
 	}
 }
 
-// watchVerification polls YDtwf on the preserved __Host-GAPS session and calls wcuxue
-// once Google confirms SMS arrival. Billing remains driven by the device send result.
+// watchVerification holds the __Host-GAPS session while the phone sends the SMS,
+// then polls YDtwf (for up to verify_timeout_seconds) and calls wcuxue.
+// Task success and billing settlement happen ONLY when YDtwf=[2] and wcuxue succeeds;
+// timeout, session invalidation, or wcuxue failure fails the task and refunds the credit.
 func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, sess *parser.Session) {
-	vctx, cancel := context.WithTimeout(rootCtx, verifyTimeout)
+	wakeCh := make(chan struct{}, 1)
+	s.verifying.Store(taskID, wakeCh)
+	defer s.verifying.Delete(taskID)
+
+	// Phase 1: Wait for the phone to finish sending SMS (task enters verifying).
+	for {
+		t, err := s.Store.GetTaskByID(rootCtx, taskID)
+		if err == nil {
+			if t.Status == model.TaskVerifying {
+				break
+			}
+			if t.Status == model.TaskCancelled || t.Status == model.TaskFailed ||
+				t.Status == model.TaskExpired || t.Status == model.TaskSuccess {
+				sess.Close()
+				slog.Info("verification watcher exited before sending", "task", taskID, "status", t.Status)
+				return
+			}
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-rootCtx.Done():
+			timer.Stop()
+			sess.Close()
+			return
+		case <-wakeCh:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+
+	// Phase 2: SMS sent — start Google YDtwf backoff ladder with configured verify timeout.
+	timeout := s.Cfg.Get().VerifyTimeout()
+	vctx, cancel := context.WithTimeout(rootCtx, timeout)
 	defer cancel()
 
-	slog.Info("verification poll started", "task", taskID, "proxy", sess.ProxyLabel())
+	slog.Info("verification poll started", "task", taskID, "timeout_s", int(timeout.Seconds()), "proxy", sess.ProxyLabel())
 
 	shouldStop := func(c context.Context) bool {
 		t, err := s.Store.GetTaskByID(c, taskID)
 		if err != nil {
 			return false
 		}
-		return t.Status == model.TaskCancelled || t.Status == model.TaskFailed || t.Status == model.TaskExpired
+		return t.Status != model.TaskVerifying
 	}
 
 	rep := sess.WaitAndComplete(vctx, shouldStop, nil)
@@ -384,10 +425,28 @@ func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, ses
 		detail["wcuxue_error"] = rep.WcuxueError
 	}
 
-	s.recordVerifyEvent(rootCtx, taskID, detail)
+	var succeeded bool
+	var failReason string
+	switch {
+	case rep.Status == parser.VerifyOK && rep.WcuxueError == "":
+		succeeded = true
+	case rep.Status == parser.VerifyOK && rep.WcuxueError != "":
+		detail["verify"] = "wcuxue_failed"
+		failReason = "Google 验证收尾失败"
+	case rep.Status == parser.VerifyInvalid:
+		failReason = "Google 验证会话失效"
+	default:
+		failReason = "Google 验证超时"
+	}
+	if !succeeded {
+		detail["error"] = failReason
+	}
+
+	s.finishVerification(rootCtx, taskID, succeeded, failReason, detail)
 	slog.Info("verification poll finished",
 		"task", taskID,
 		"status", rep.Status,
+		"succeeded", succeeded,
 		"polls", rep.Polls,
 		"errors", rep.Errors,
 		"last_http", rep.LastHTTP,
@@ -399,7 +458,7 @@ func (s *Scheduler) watchVerification(rootCtx context.Context, taskID int64, ses
 	)
 }
 
-func (s *Scheduler) recordVerifyEvent(rootCtx context.Context, taskID int64, detail map[string]any) {
+func (s *Scheduler) finishVerification(rootCtx context.Context, taskID int64, succeeded bool, failReason string, detail map[string]any) {
 	if rootCtx.Err() != nil {
 		return
 	}
@@ -408,20 +467,101 @@ func (s *Scheduler) recordVerifyEvent(rootCtx context.Context, taskID int64, det
 
 	task, err := s.Store.GetTaskByID(recCtx, taskID)
 	if err != nil {
-		slog.Error("verify record: get task", "task", taskID, "err", err)
+		slog.Error("verify finish: get task", "task", taskID, "err", err)
 		return
 	}
 	tx, err := s.Store.BeginTx(recCtx)
 	if err != nil {
-		slog.Error("verify record: begin tx", "task", taskID, "err", err)
+		slog.Error("verify finish: begin tx", "task", taskID, "err", err)
 		return
 	}
+	defer tx.Rollback(recCtx)
+
+	toStatus := model.TaskFailed
+	if succeeded {
+		toStatus = model.TaskSuccess
+	}
+	ok, err := s.Store.FinishTask(recCtx, tx, taskID, model.TaskVerifying, toStatus, failReason)
+	if err != nil || !ok {
+		if err != nil {
+			slog.Error("verify finish: update task", "task", taskID, "err", err)
+		}
+		return
+	}
+	if succeeded {
+		if err := s.Store.SettleOne(recCtx, tx, task.CardID, taskID); err != nil {
+			slog.Error("verify finish: settle", "task", taskID, "err", err)
+			return
+		}
+	} else {
+		if err := s.Store.ReleaseOne(recCtx, tx, task.CardID, taskID); err != nil {
+			slog.Error("verify finish: release", "task", taskID, "err", err)
+			return
+		}
+	}
 	_ = s.Store.InsertTaskEvent(recCtx, tx, &model.TaskEvent{
-		TaskID: taskID, FromStatus: task.Status, ToStatus: task.Status,
-		ActorType: "system", Detail: store.RawJSON(detail),
+		TaskID: taskID, FromStatus: model.TaskVerifying, ToStatus: toStatus,
+		ActorType: "system", SimID: task.SimID, DeviceID: task.DeviceID,
+		Detail: store.RawJSON(detail),
 	})
 	if err := tx.Commit(recCtx); err != nil {
-		slog.Error("verify record: commit", "task", taskID, "err", err)
+		slog.Error("verify finish: commit", "task", taskID, "err", err)
+	}
+}
+
+// failStaleVerifying refunds verifying tasks whose watcher is gone (e.g. after a server restart)
+// or that somehow outlived verify_timeout_seconds + 1m.
+func (s *Scheduler) failStaleVerifying(ctx context.Context) {
+	tasks, err := s.Store.ListVerifyingTasks(ctx)
+	if err != nil {
+		slog.Error("list verifying tasks", "err", err)
+		return
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	now := time.Now()
+	hardLimit := s.Cfg.Get().VerifyTimeout() + time.Minute
+	failed := 0
+	for _, t := range tasks {
+		_, active := s.verifying.Load(t.ID)
+		var reason string
+		if !active && now.Sub(t.UpdatedAt) > 15*time.Second {
+			reason = "验证会话已中断"
+		} else if now.Sub(t.UpdatedAt) > hardLimit {
+			reason = "Google 验证超时"
+		} else {
+			continue
+		}
+
+		tx, err := s.Store.BeginTx(ctx)
+		if err != nil {
+			slog.Error("stale verifying: begin tx", "task", t.ID, "err", err)
+			continue
+		}
+		ok, err := s.Store.FinishTask(ctx, tx, t.ID, model.TaskVerifying, model.TaskFailed, reason)
+		if err != nil || !ok {
+			_ = tx.Rollback(ctx)
+			continue
+		}
+		if err := s.Store.ReleaseOne(ctx, tx, t.CardID, t.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			slog.Error("stale verifying: release", "task", t.ID, "err", err)
+			continue
+		}
+		_ = s.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{
+			TaskID: t.ID, FromStatus: model.TaskVerifying, ToStatus: model.TaskFailed,
+			ActorType: "system", SimID: t.SimID, DeviceID: t.DeviceID,
+			Detail: store.RawJSON(map[string]any{"error": reason}),
+		})
+		if err := tx.Commit(ctx); err != nil {
+			slog.Error("stale verifying: commit", "task", t.ID, "err", err)
+			continue
+		}
+		failed++
+	}
+	if failed > 0 {
+		slog.Warn("stale verifying tasks failed", "count", failed)
 	}
 }
 

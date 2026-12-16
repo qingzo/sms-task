@@ -387,6 +387,7 @@ func (h *AdminHandler) GetSettings(c *gin.Context) {
 var settingRanges = map[string][2]int{
 	"task_expire_minutes":       {1, 1440},
 	"ack_timeout_seconds":       {5, 600},
+	"verify_timeout_seconds":    {30, 1800},
 	"max_retry":                 {0, 10},
 	"sim_daily_limit":           {1, 10000},
 	"sim_total_limit":           {0, 1000000},
@@ -399,6 +400,7 @@ var settingRanges = map[string][2]int{
 func settingsMap(v service.Values) map[string]int {
 	return map[string]int{
 		"task_expire_minutes": v.TaskExpireMinutes, "ack_timeout_seconds": v.AckTimeoutSeconds,
+		"verify_timeout_seconds": v.VerifyTimeoutSeconds,
 		"max_retry": v.MaxRetry, "sim_daily_limit": v.SimDailyLimit, "sim_total_limit": v.SimTotalLimit,
 		"send_interval_seconds": v.SendIntervalSeconds, "fuse_threshold": v.FuseThreshold,
 		"fuse_duration_minutes": v.FuseDurationMinutes, "heartbeat_timeout_seconds": v.HeartbeatTimeoutSeconds,

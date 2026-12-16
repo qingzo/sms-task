@@ -38,6 +38,7 @@ type JWT struct {
 type Defaults struct {
 	TaskExpireMinutes       int `yaml:"task_expire_minutes"`
 	AckTimeoutSeconds       int `yaml:"ack_timeout_seconds"`
+	VerifyTimeoutSeconds    int `yaml:"verify_timeout_seconds"`
 	MaxRetry                int `yaml:"max_retry"`
 	SimDailyLimit           int `yaml:"sim_daily_limit"`
 	SimTotalLimit           int `yaml:"sim_total_limit"`
@@ -124,6 +125,9 @@ func setDefaults(c *Config) {
 	}
 	if d.AckTimeoutSeconds == 0 {
 		d.AckTimeoutSeconds = 20
+	}
+	if d.VerifyTimeoutSeconds == 0 {
+		d.VerifyTimeoutSeconds = 300
 	}
 	if d.MaxRetry == 0 {
 		d.MaxRetry = 2

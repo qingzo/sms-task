@@ -506,3 +506,22 @@ func (s *Store) FailStaleSending(ctx context.Context, timeout time.Duration) ([]
 	}
 	return out, rows.Err()
 }
+
+// ListVerifyingTasks returns tasks waiting for Google YDtwf/wcuxue confirmation.
+func (s *Store) ListVerifyingTasks(ctx context.Context) ([]model.Task, error) {
+	rows, err := s.Pool.Query(ctx,
+		`SELECT `+taskCols+` FROM tasks WHERE status='verifying' ORDER BY updated_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Task
+	for rows.Next() {
+		t, err := s.scanTaskRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *t)
+	}
+	return out, rows.Err()
+}
