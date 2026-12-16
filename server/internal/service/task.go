@@ -16,6 +16,14 @@ var ErrInsufficient = errors.New("余额不足")
 type TaskService struct {
 	Store *store.Store
 	Cfg   *AppConfig
+	// Wake, when set, starts a dispatch round right away after a task goes back in the queue.
+	Wake func()
+}
+
+func (ts *TaskService) wake() {
+	if ts.Wake != nil {
+		ts.Wake()
+	}
 }
 
 // SubmitTasks creates tasks from URLs, freezing one credit for each.
@@ -150,7 +158,13 @@ func (ts *TaskService) HandleResult(ctx context.Context, deviceID, taskID int64,
 				map[string]any{"fail_streak": cfg.FuseThreshold, "minutes": cfg.FuseDurationMinutes})
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if !success {
+		ts.wake() // a retry is queued; hand it to another card now
+	}
+	return nil
 }
 
 // CancelTask cancels an unfinished task and releases its frozen credit.
@@ -200,5 +214,9 @@ func (ts *TaskService) RetryTask(ctx context.Context, taskID int64, adminID int6
 	}
 	_ = ts.Store.InsertTaskEvent(ctx, tx, &model.TaskEvent{TaskID: taskID, FromStatus: prev,
 		ToStatus: next, ActorType: "admin", ActorID: &adminID})
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	ts.wake()
+	return nil
 }

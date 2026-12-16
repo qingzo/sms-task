@@ -15,7 +15,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-copy /y app\build\outputs\apk\release\app-release.apk "AntCode-v1.0.0.apk" >nul
+copy /y app\build\outputs\apk\release\app-release.apk "AntCode-v1.0.1.apk" >nul
 echo.
-echo 编译成功：%~dp0AntCode-v1.0.0.apk
+echo 编译成功：%~dp0AntCode-v1.0.1.apk
 pause

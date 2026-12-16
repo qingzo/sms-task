@@ -173,7 +173,7 @@ const (
 	simTotalLimit = `COALESCE(s.total_limit, (SELECT (value #>> '{}')::int FROM settings WHERE key = 'sim_total_limit'), 0)`
 	simCols       = `s.id, s.device_id, s.slot, s.phone_number, COALESCE(s.iccid,''), COALESCE(s.carrier,''), s.status, ` +
 		simTotalLimit + `, s.total_sent, ` + simDailyLimit + `, s.sent_today, s.fail_streak,
-		s.last_sent_at, s.cool_until, s.created_at, s.updated_at, s.daily_limit IS NOT NULL, s.total_limit IS NOT NULL`
+		s.last_sent_at, s.cool_until, s.created_at, s.updated_at, s.daily_limit IS NOT NULL, s.total_limit IS NOT NULL, s.no_service`
 )
 
 // UpsertSim records a SIM reported by a phone; a card is identified by its slot.
@@ -196,9 +196,10 @@ func (s *Store) UpsertSim(ctx context.Context, sim *model.Sim) (swapped bool, er
 		return false, err
 	}
 	_, err = s.Pool.Exec(ctx,
-		`INSERT INTO sims (device_id, slot, phone_number, iccid, carrier)
-		 VALUES ($1,$2,$3,$4,$5)
+		`INSERT INTO sims (device_id, slot, phone_number, iccid, carrier, no_service)
+		 VALUES ($1,$2,$3,$4,$5,$7)
 		 ON CONFLICT (device_id, slot) DO UPDATE SET
+			no_service   = EXCLUDED.no_service,
 			phone_number = CASE WHEN $6 THEN EXCLUDED.phone_number ELSE COALESCE(NULLIF(EXCLUDED.phone_number,''), sims.phone_number) END,
 			iccid        = CASE WHEN $6 THEN EXCLUDED.iccid ELSE COALESCE(EXCLUDED.iccid, sims.iccid) END,
 			carrier      = CASE WHEN $6 THEN EXCLUDED.carrier ELSE COALESCE(EXCLUDED.carrier, sims.carrier) END,
@@ -211,7 +212,7 @@ func (s *Store) UpsertSim(ctx context.Context, sim *model.Sim) (swapped bool, er
 			status       = CASE WHEN $6 AND sims.status = 'fused' THEN 'active' ELSE sims.status END,
 			cool_until   = CASE WHEN $6 THEN NULL ELSE sims.cool_until END,
 			updated_at   = NOW()`,
-		sim.DeviceID, sim.Slot, sim.PhoneNumber, nilIfEmpty(sim.ICCID), nilIfEmpty(sim.Carrier), swapped)
+		sim.DeviceID, sim.Slot, sim.PhoneNumber, nilIfEmpty(sim.ICCID), nilIfEmpty(sim.Carrier), swapped, sim.NoService)
 	return swapped, err
 }
 
@@ -241,6 +242,7 @@ func (s *Store) GetAvailableSims(ctx context.Context, sendInterval time.Duration
 		 FROM sims s JOIN devices d ON s.device_id = d.id
 		 WHERE d.status = 'online'
 		   AND s.status = 'active'
+		   AND NOT s.no_service
 		   AND (s.cool_until IS NULL OR s.cool_until < $1)
 		   AND (s.last_sent_at IS NULL OR s.last_sent_at < $2)
 		   AND s.sent_today < `+simDailyLimit+`
@@ -356,7 +358,7 @@ func scanSims(rows pgx.Rows) ([]model.Sim, error) {
 		if err := rows.Scan(&s.ID, &s.DeviceID, &s.Slot, &s.PhoneNumber, &s.ICCID, &s.Carrier,
 			&s.Status, &s.TotalLimit, &s.TotalSent, &s.DailyLimit, &s.SentToday,
 			&s.FailStreak, &s.LastSentAt, &s.CoolUntil, &s.CreatedAt, &s.UpdatedAt,
-			&s.DailyCustom, &s.TotalCustom); err != nil {
+			&s.DailyCustom, &s.TotalCustom, &s.NoService); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

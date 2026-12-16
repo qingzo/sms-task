@@ -34,7 +34,7 @@ docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
 
 ### 手机 APP
 
-APP 源码在 [sms-job/](sms-job/)，打包好的安装包是 [sms-job/AntCode-v1.0.0.apk](sms-job/AntCode-v1.0.0.apk)，编译和签名说明见 [sms-job/README.md](sms-job/README.md)。手机装好打开、授予权限后会显示 4 位配对码，在后台「设备 → 待接入」核对后点「接入」即可。
+APP 源码在 [sms-job/](sms-job/)，打包好的安装包是 [sms-job/AntCode-v1.0.1.apk](sms-job/AntCode-v1.0.1.apk)，编译和签名说明见 [sms-job/README.md](sms-job/README.md)。手机装好打开、授予权限后会显示 4 位配对码，在后台「设备 → 待接入」核对后点「接入」即可。
 
 `JWT_SECRET` 一旦设置就不要再改：改了之后所有手机的令牌都会失效，要靠 APP 重新申请才能领到新令牌。
 

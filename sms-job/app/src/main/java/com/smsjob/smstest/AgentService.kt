@@ -17,7 +17,11 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.telephony.PhoneStateListener
+import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.util.Log
 import com.smsjob.smstest.AgentState.Phase
 import okhttp3.Call
@@ -68,6 +72,10 @@ class AgentService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var simListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
+    /** Unregisters the per-card service state listeners from [watchService] */
+    private val serviceUnwatchers = mutableListOf<() -> Unit>()
+    /** in_service per slot as last reported, so only real changes trigger a report */
+    private var lastService: Map<Int, Boolean?> = emptyMap()
     private val stateListener: () -> Unit = { updateNotification() }
 
     private val heartbeat = object : Runnable {
@@ -91,6 +99,7 @@ class AgentService : Service() {
         instance = this
         showForeground()
         acquireLocks()
+        SmsLimits.apply(this)
         AgentState.addListener(stateListener)
         watchSims()
     }
@@ -111,6 +120,7 @@ class AgentService : Service() {
         main.removeCallbacksAndMessages(null)
         AgentState.removeListener(stateListener)
         simListener?.let { l -> runCatching { getSystemService(SubscriptionManager::class.java)?.removeOnSubscriptionsChangedListener(l) } }
+        unwatchService()
         wakeLock?.takeIf { it.isHeld }?.release()
         wifiLock?.takeIf { it.isHeld }?.release()
         super.onDestroy()
@@ -125,6 +135,7 @@ class AgentService : Service() {
         cancelNextStep()
         awaitingAck.clear()
         retryIndex = 0
+        watchService() // also after permissions were granted, which ends in a restart
         if (Config.token(this) == null) enroll() else connect()
     }
 
@@ -282,11 +293,14 @@ class AgentService : Service() {
 
     private fun reportSims() {
         if (ws == null) return
-        send(JSONObject().put("type", "sims").put("sims", SimReader.toJson(SimReader.read(this).sims)))
+        val sims = SimReader.read(this).sims
+        lastService = sims.associate { it.slot to it.inService }
+        send(JSONObject().put("type", "sims").put("sims", SimReader.toJson(sims)))
     }
 
     private fun heartbeatData(): JSONObject {
         val sims = SimReader.read(this).sims
+        lastService = sims.associate { it.slot to it.inService }
         return JSONObject()
             .put("app_version", BuildConfig.VERSION_NAME)
             .put("sims", SimReader.toJson(sims))
@@ -340,6 +354,11 @@ class AgentService : Service() {
             reportSims()
             return TaskResults.failBeforeSending(this, taskId, "SIM 卡异常")
         }
+        if (sim.inService == false) {
+            // The server learns from this report to stop giving the card tasks.
+            reportSims()
+            return TaskResults.failBeforeSending(this, taskId, "无信号")
+        }
         val record = runCatching {
             SmsSender.send(this, sim.subId, sim.label, to, content, "任务 ${d.optString("task_no")}", taskId)
         }.getOrElse {
@@ -367,11 +386,55 @@ class AgentService : Service() {
         val sm = getSystemService(SubscriptionManager::class.java) ?: return
         val l = object : SubscriptionManager.OnSubscriptionsChangedListener() {
             override fun onSubscriptionsChanged() {
+                watchService()
                 if (AgentState.phase == Phase.ONLINE) reportSims()
             }
         }
         @Suppress("DEPRECATION")
         if (runCatching { sm.addOnSubscriptionsChangedListener(l) }.isSuccess) simListener = l
+    }
+
+    /**
+     * Reports the cards as soon as one gains or loses network registration,
+     * so the server stops giving tasks to a card that just lost service
+     * instead of finding out at the next heartbeat.
+     */
+    private fun watchService() {
+        unwatchService()
+        val tm = getSystemService(TelephonyManager::class.java) ?: return
+        SimReader.read(this).sims.forEach { sim ->
+            val subTm = tm.createForSubscriptionId(sim.subId)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.ServiceStateListener {
+                    override fun onServiceStateChanged(serviceState: ServiceState) = onServiceChanged()
+                }
+                if (runCatching { subTm.registerTelephonyCallback(mainExecutor, cb) }.isSuccess) {
+                    serviceUnwatchers += { runCatching { subTm.unregisterTelephonyCallback(cb) } }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val l = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onServiceStateChanged(serviceState: ServiceState?) = onServiceChanged()
+                }
+                @Suppress("DEPRECATION")
+                if (runCatching { subTm.listen(l, PhoneStateListener.LISTEN_SERVICE_STATE) }.isSuccess) {
+                    serviceUnwatchers += { runCatching { subTm.listen(l, PhoneStateListener.LISTEN_NONE) } }
+                }
+            }
+        }
+    }
+
+    private fun unwatchService() {
+        serviceUnwatchers.forEach { it() }
+        serviceUnwatchers.clear()
+    }
+
+    /** Service state also changes with the cell or radio type; only a change in registration is worth a report. */
+    private fun onServiceChanged() {
+        if (AgentState.phase != Phase.ONLINE) return
+        val now = SimReader.read(this).sims.associate { it.slot to it.inService }
+        if (now != lastService) reportSims()
     }
 
     private fun buildNotification(): Notification {

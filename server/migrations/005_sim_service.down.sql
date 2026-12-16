@@ -1,0 +1,1 @@
+ALTER TABLE sims DROP COLUMN IF EXISTS no_service;

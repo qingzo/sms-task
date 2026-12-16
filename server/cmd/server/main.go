@@ -75,6 +75,7 @@ func main() {
 		PushFunc: hub.Push,
 		Cfg:      appCfg,
 	}
+	taskSvc.Wake = dispatcher.Wake
 
 	// ── API Handlers ──
 	adminH := &api.AdminHandler{Store: db, Auth: auth, TaskSvc: taskSvc, Cfg: appCfg, Hub: hub}

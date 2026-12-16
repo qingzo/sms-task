@@ -154,6 +154,8 @@ type Sim struct {
 	ICCID       string `json:"iccid"`
 	Carrier     string `json:"carrier"`
 	Status      string `json:"status"` // active, disabled, fused
+	// NoService: the phone reports the card is not registered on any network; it gets no tasks.
+	NoService bool `json:"no_service"`
 	// TotalLimit and DailyLimit are the limits in effect: the card's own value
 	// when set individually (TotalCustom/DailyCustom), otherwise the default.
 	TotalLimit  int        `json:"total_limit"`

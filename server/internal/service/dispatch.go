@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"qr-task2/internal/model"
@@ -16,6 +17,37 @@ type Dispatcher struct {
 	Store    *store.Store
 	PushFunc func(deviceID int64, msg any) bool // injected by ws hub; false = not connected
 	Cfg      *AppConfig
+
+	wakeOnce sync.Once
+	wake     chan struct{}
+}
+
+func (d *Dispatcher) wakeups() chan struct{} {
+	d.wakeOnce.Do(func() { d.wake = make(chan struct{}, 1) })
+	return d.wake
+}
+
+// Wake asks for a dispatch round now instead of at the next tick, e.g. right after a task is queued.
+func (d *Dispatcher) Wake() {
+	select {
+	case d.wakeups() <- struct{}{}:
+	default: // a round is already pending
+	}
+}
+
+// Run dispatches every interval and whenever Wake is called, until ctx ends.
+func (d *Dispatcher) Run(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-d.wakeups():
+		}
+		d.RunOnce(ctx)
+	}
 }
 
 // RunOnce picks queued tasks and assigns them to available SIMs.

@@ -58,6 +58,7 @@ export function cardTone(c: Card): { label: string; tone: Tone } {
 
 export function simState(s: Sim): { label: string; tone: Tone } | null {
   if (s.status === 'disabled') return { label: '已停用', tone: 'dim' }
+  if (s.no_service) return { label: '无服务', tone: 'bad' }
   if (s.status === 'fused') return { label: '熔断中', tone: 'bad' }
   if (s.total_limit > 0 && s.total_sent >= s.total_limit) return { label: '总量用完', tone: 'bad' }
   if (s.sent_today >= s.daily_limit) return { label: '今日已满', tone: 'warn' }

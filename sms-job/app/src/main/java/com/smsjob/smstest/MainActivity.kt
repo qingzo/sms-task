@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -32,11 +34,14 @@ class MainActivity : Activity() {
     private lateinit var connBox: LinearLayout
     private lateinit var permissionBox: LinearLayout
     private lateinit var simBox: LinearLayout
+    private lateinit var limitBox: LinearLayout
     private lateinit var statusBox: LinearLayout
     private lateinit var recordBox: LinearLayout
     private lateinit var simGroup: RadioGroup
     private lateinit var toInput: EditText
     private lateinit var bodyInput: EditText
+    private lateinit var scroll: ScrollView
+    private lateinit var sendCard: LinearLayout
 
     private var sims: List<SimInfo> = emptyList()
     private val recordListener: () -> Unit = { renderRecords(); renderConnection() }
@@ -73,6 +78,9 @@ class MainActivity : Activity() {
         permissionBox = card().also { root.addView(it) }
         simBox = card().also { root.addView(it) }
 
+        root.addView(sectionTitle("短信系统限制"))
+        limitBox = card().also { root.addView(it) }
+
         root.addView(sectionTitle("后台运行检测"))
         statusBox = card().also { root.addView(it) }
 
@@ -80,7 +88,7 @@ class MainActivity : Activity() {
         recordBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also { root.addView(it) }
 
         root.addView(sectionTitle("手动测试发送"))
-        val sendCard = card().also { root.addView(it) }
+        sendCard = card().also { root.addView(it) }
         sendCard.addView(hint("不经过服务器，直接用选中的卡发一条短信，用来确认这张卡能不能发。"))
         sendCard.addView(label("选择发送卡"))
         simGroup = RadioGroup(this).also { sendCard.addView(it) }
@@ -99,7 +107,8 @@ class MainActivity : Activity() {
         sendCard.addView(bodyInput)
         sendCard.addView(button("立即发送") { sendTest() })
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        scroll = ScrollView(this).apply { addView(root) }
+        setContentView(scroll)
         resetBody()
         AgentService.start(this)
     }
@@ -128,6 +137,7 @@ class MainActivity : Activity() {
         renderConnection()
         renderPermissions()
         renderSims()
+        renderLimits()
         renderStatus()
         renderRecords()
     }
@@ -244,10 +254,14 @@ class MainActivity : Activity() {
         if (report.error == null && sims.isEmpty()) simBox.addView(text("⚠️ 没有读取到可用的 SIM 卡，这台手机接不到任务"))
         sims.forEach { s ->
             simBox.addView(text(
-                "📶 卡${s.slot + 1}：${s.carrier}\n" +
+                (if (s.inService == false) "⚠️" else "📶") + " 卡${s.slot + 1}：${s.carrier}\n" +
                     "   号码：${s.number ?: "未读取到（可以在后台手动填写）"}\n" +
-                    "   网络：${s.network}   信号：${s.signal}",
+                    "   网络：${s.network}   信号：${s.signal}\n" +
+                    "   服务：${s.service}",
             ))
+            if (s.inService == false) {
+                simBox.addView(hint("卡${s.slot + 1} 没有注册到任何网络，后台不会给它派任务。境外卡请在 设置 → 移动网络 中打开漫游或手动选择网络；仍然不行，说明这张卡在当地用不了。"))
+            }
         }
         report.emptySlots.forEach { simBox.addView(text("▫️ $it")) }
 
@@ -264,6 +278,68 @@ class MainActivity : Activity() {
             sims.any { it.subId == previous } -> simGroup.check(previous)
             sims.isNotEmpty() -> simGroup.check(sims.first().subId)
         }
+    }
+
+    // ---------- 短信系统限制 ----------
+
+    private fun renderLimits() {
+        limitBox.removeAllViews()
+        limitBox.addView(hint("Android 自带两道检查，触发时会弹窗等人确认，没人点，自动发送就会卡住：① 同一个 APP 30 分钟内发超过 30 条；② 每条发往 96831 这类短号码的短信。"))
+        when (SmsLimits.apply(this)) {
+            SmsLimits.State.LIFTED -> limitBox.addView(text("✅ 已解除：发送频率上限、短号码确认"))
+            SmsLimits.State.NEEDS_REBOOT -> {
+                limitBox.addView(text("⚠️ 短号码确认已解除；发送频率上限要重启手机一次才生效"))
+                limitBox.addView(hint("方便时重启一次手机即可，重启后 APP 会自动启动。"))
+            }
+            SmsLimits.State.FAILED -> {
+                limitBox.addView(text("❌ 已授权，但系统拒绝修改设置"))
+                shortCodeGuide()
+            }
+            SmsLimits.State.NO_PERMISSION -> {
+                limitBox.addView(text("⚠️ 未解除，需要用电脑授权一次"))
+                limitBox.addView(hint("在开发者选项里打开「USB 调试」，用数据线连上装有 adb 的电脑，执行下面这条命令。然后回到这里点「重新检测」，再重启一次手机。之后一直有效，可以关掉 USB 调试。"))
+                limitBox.addView(text(SmsLimits.GRANT_COMMAND).apply {
+                    typeface = Typeface.MONOSPACE
+                    textSize = 12f
+                    setTextIsSelectable(true)
+                })
+                limitBox.addView(button("复制命令") { copy(SmsLimits.GRANT_COMMAND) })
+                shortCodeGuide()
+            }
+        }
+        limitBox.addView(button("重新检测") { renderLimits() })
+    }
+
+    /** Without the adb grant, short codes can still be allowed once by hand through the system's own dialog. */
+    private fun shortCodeGuide() {
+        limitBox.addView(hint(
+            "暂时没有电脑时，至少先放行短号码：点「授权短号码」，再到下方「手动测试发送」点「立即发送」，" +
+                "系统弹窗里勾选「记住我的选择」后点「发送」。这条短信会真实发出。" +
+                "之后 AntCode 才会出现在 设置 → 应用 → 特殊应用权限 → 付费短信 里，确认是「始终允许」。" +
+                "发送频率上限没有手动放行的办法，只能用电脑授权。",
+        ))
+        val row = LinearLayout(this)
+        row.addView(button("授权短号码") { prepareShortCodeSend() })
+        row.addView(button("付费短信设置") { openPremiumSms() })
+        limitBox.addView(row)
+    }
+
+    private fun prepareShortCodeSend() {
+        toInput.setText(SHORT_CODE)
+        scroll.post { scroll.smoothScrollTo(0, sendCard.top) }
+        toast("已填好 $SHORT_CODE，点「立即发送」，弹窗里勾选「记住我的选择」")
+    }
+
+    private fun openPremiumSms() {
+        val premium = Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings\$PremiumSmsAccessActivity"))
+        if (runCatching { startActivity(premium) }.isSuccess) return
+        toast("请在 设置 → 应用 → 特殊应用权限 → 付费短信 中设置")
+        open(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun copy(s: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("adb", s))
+        toast("已复制")
     }
 
     // ---------- 后台运行检测 ----------
@@ -373,6 +449,11 @@ class MainActivity : Activity() {
     }
 
     // ---------- UI 小工具 ----------
+
+    companion object {
+        /** Google's verification short code in Malaysia; any short code brings up the same dialog. */
+        private const val SHORT_CODE = "96831"
+    }
 
     private fun prefs() = getSharedPreferences("ui", MODE_PRIVATE)
 

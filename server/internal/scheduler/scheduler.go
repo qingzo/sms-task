@@ -40,7 +40,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 	s.dailyReset(ctx) // catch up if the server was down at midnight
 	go s.loop(ctx, time.Second, s.parsePending)
-	go s.loop(ctx, 2*time.Second, s.Dispatcher.RunOnce)
+	go s.Dispatcher.Run(ctx, 2*time.Second)
 	go s.loop(ctx, 5*time.Second, s.housekeeping)
 	go s.loop(ctx, 15*time.Second, s.checkHeartbeats)
 	go s.loop(ctx, time.Minute, s.dailyReset)
@@ -304,6 +304,7 @@ func (s *Scheduler) parseOne(ctx context.Context, t model.Task) {
 		return
 	}
 	slog.Info("task parsed and queued", "task", t.ID, "has_session", res.Session != nil)
+	s.Dispatcher.Wake()
 
 	if res.Session != nil {
 		go s.watchVerification(ctx, t.ID, res.Session)

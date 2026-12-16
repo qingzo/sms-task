@@ -22,11 +22,13 @@ object TaskResults {
     /**
      * The system never answered. Reporting failure lets the server retry on
      * another card; in the rare case the SMS did go out, the recipient gets two.
+     * To a short code this almost always means the system is still waiting
+     * for someone to confirm its premium SMS dialog.
      */
     fun timeout(ctx: Context, recordId: Long) {
         val r = RecordStore.get(ctx, recordId) ?: return
         if (r.taskId <= 0 || r.reported) return
-        report(ctx, r, false, "系统未返回结果")
+        report(ctx, r, false, if (SmsSender.isShortCode(r.to)) "短号码未获允许" else "系统未返回结果")
     }
 
     /** A task refused before sending (no number, card missing, no permission). */

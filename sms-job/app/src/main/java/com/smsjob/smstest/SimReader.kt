@@ -3,6 +3,9 @@ package com.smsjob.smstest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.telephony.AccessNetworkConstants
+import android.telephony.NetworkRegistrationInfo
+import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import org.json.JSONArray
@@ -17,6 +20,8 @@ class SimInfo(
     val network: String,
     /** 0–4, null when unknown */
     val signalLevel: Int?,
+    /** false: not registered on any network (e.g. "Emergency calls only"), cannot send; null when unknown */
+    val inService: Boolean?,
     /**
      * Identifies the card for swap detection. Ordinary apps cannot read the
      * real ICCID on Android 10+, so it falls back to "sub:<subId>": the system
@@ -25,6 +30,11 @@ class SimInfo(
     val iccid: String,
 ) {
     val signal: String get() = signalLevel?.let { "$it/4" } ?: "未知"
+    val service: String get() = when (inService) {
+        true -> "正常"
+        false -> "无服务（未注册到网络，不能发短信）"
+        null -> "未知"
+    }
     val label: String get() = "卡${slot + 1} $carrier ${number ?: "(号码未读取到)"}"
 }
 
@@ -52,6 +62,7 @@ object SimReader {
                 number = readNumber(sm, subTm, info.subscriptionId, info),
                 network = runCatching { networkName(subTm.dataNetworkType) }.getOrDefault("未知"),
                 signalLevel = signalLevel(subTm),
+                inService = inService(subTm),
                 iccid = runCatching { info.iccId }.getOrNull()?.takeIf { it.isNotBlank() } ?: "sub:${info.subscriptionId}",
             )
         }
@@ -67,7 +78,8 @@ object SimReader {
     fun toJson(sims: List<SimInfo>): JSONArray = JSONArray().apply {
         sims.filter { it.slot in 0..7 }.forEach { s ->
             put(JSONObject().put("slot", s.slot).put("phone", s.number.orEmpty())
-                .put("iccid", s.iccid).put("carrier", s.carrier))
+                .put("iccid", s.iccid).put("carrier", s.carrier)
+                .apply { s.inService?.let { put("in_service", it) } })
         }
     }
 
@@ -93,6 +105,31 @@ object SimReader {
     private fun signalLevel(tm: TelephonyManager): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         return runCatching { tm.signalStrength?.level }.getOrNull()
+    }
+
+    /**
+     * Voice registration alone is not enough: with LTE but no VoLTE the voice
+     * state can be out of service while SMS still goes over the data network.
+     * A card registered for neither cannot send. The network type is no help
+     * here: a card that is only allowed emergency calls still reports the
+     * type of the cell it is camped on.
+     *
+     * Wi-Fi registration (IWLAN) is deliberately not counted: it only says the
+     * phone reached the carrier over Wi-Fi, which a roaming card with no
+     * cellular service can also do, and whether Wi-Fi calling can actually
+     * carry SMS is not visible to ordinary apps. A card that only works over
+     * Wi-Fi calling is therefore reported as out of service.
+     */
+    @SuppressLint("MissingPermission")
+    private fun inService(tm: TelephonyManager): Boolean? {
+        val ss = runCatching { tm.serviceState }.getOrNull() ?: return null
+        if (ss.state == ServiceState.STATE_IN_SERVICE) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return ss.networkRegistrationInfoList.any {
+            it.domain and NetworkRegistrationInfo.DOMAIN_PS != 0 &&
+                it.transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN &&
+                it.isRegistered
+        }
     }
 
     private fun networkName(type: Int): String = when (type) {

@@ -86,6 +86,8 @@ export interface Sim {
   iccid: string
   carrier: string
   status: SimStatus
+  /** The phone reports the card is not registered on any network; it gets no tasks */
+  no_service: boolean
   /** Limits in effect: the card's own value when *_custom, otherwise the default in settings */
   total_limit: number
   total_custom: boolean

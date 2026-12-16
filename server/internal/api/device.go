@@ -195,6 +195,8 @@ type simReport struct {
 	Phone   string `json:"phone"`
 	ICCID   string `json:"iccid"`
 	Carrier string `json:"carrier"`
+	// InService false: not registered on any network. Older apps leave it out, which counts as in service.
+	InService *bool `json:"in_service"`
 }
 
 func (h *DeviceHandler) syncSims(deviceID int64, sims []simReport) {
@@ -214,6 +216,7 @@ func (h *DeviceHandler) syncSims(deviceID int64, sims []simReport) {
 			PhoneNumber: sr.Phone,
 			ICCID:       sr.ICCID,
 			Carrier:     sr.Carrier,
+			NoService:   sr.InService != nil && !*sr.InService,
 		}
 		swapped, err := h.Store.UpsertSim(ctx, sim)
 		if err != nil {

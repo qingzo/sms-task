@@ -38,7 +38,10 @@ class SendRecord(
 
     fun sentSummary(): String {
         sentError?.let { return "❌ 调用失败：$it" }
-        if (sentResults.size < parts) return "⏳ 等待系统返回结果（${sentResults.size}/$parts）"
+        if (sentResults.size < parts) {
+            return "⏳ 等待系统返回结果（${sentResults.size}/$parts）" +
+                if (SmsSender.isShortCode(to)) "\n   发往短号码：一直等待通常是系统在弹窗请求确认，见上方「短信系统限制」" else ""
+        }
         val failed = sentResults.entries.firstOrNull { it.value != -1 }
             ?: return "✅ 发送成功（已提交运营商）"
         val prefix = if (parts > 1) "第 ${failed.key + 1} 段：" else ""
