@@ -17,7 +17,7 @@ defaults:
   task_expire_minutes: 5    # task queued → expired
   ack_timeout_seconds: 20   # device must ack within
   verify_timeout_seconds: 300 # sms sent → Google YDtwf confirm timeout
-  max_retry: 2              # failed → retry with new SIM
+  max_retry: 0              # 0 = no auto-retry on send failure
   sim_daily_limit: 100      # per SIM per day
   sim_total_limit: 0        # 0 = unlimited
   send_interval_seconds: 60 # min gap between sends on same SIM

@@ -129,8 +129,8 @@ func setDefaults(c *Config) {
 	if d.VerifyTimeoutSeconds == 0 {
 		d.VerifyTimeoutSeconds = 300
 	}
-	if d.MaxRetry == 0 {
-		d.MaxRetry = 2
+	if d.MaxRetry < 0 {
+		d.MaxRetry = 0
 	}
 	if d.SimDailyLimit == 0 {
 		d.SimDailyLimit = 100
