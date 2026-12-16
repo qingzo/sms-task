@@ -91,6 +91,14 @@ function exportLogs() {
     <div v-else-if="!detail" class="pad"><div v-for="i in 6" :key="i" class="skeleton" style="height: 18px; margin: 10px 0" /></div>
     <template v-else>
       <div class="actions">
+        <button
+          class="btn sm"
+          :disabled="!parserLogs.length"
+          :title="parserLogs.length ? '导出该任务的解析与验证 HTTP 执行日志' : '该任务暂无 HTTP 执行日志（旧任务升级前未记录）'"
+          @click="exportLogs"
+        >
+          {{ parserLogs.length ? `导出执行日志 (${parserLogs.length})` : '导出执行日志' }}
+        </button>
         <button class="btn sm" :disabled="busy" @click="load(detail.task.id)">刷新</button>
         <button v-if="canRetry" class="btn sm" :disabled="busy" @click="act('retry')">重试</button>
         <button v-if="canCancel" class="btn sm danger" :disabled="busy" @click="act('cancel')">取消任务</button>
